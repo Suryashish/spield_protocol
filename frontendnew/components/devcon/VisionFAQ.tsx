@@ -95,9 +95,6 @@ export default function VisionFAQ() {
                   );
                 })}
               </svg>
-              <p className="vf-count">
-                <span>{String(open.size).padStart(2, "0")}</span> / {FAQ_ITEMS.length} answered
-              </p>
             </div>
           </div>
         </aside>

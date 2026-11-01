@@ -245,12 +245,6 @@ export default function SiteFooter() {
             <p className="f-up flex items-center gap-5" style={d(480)}>
               {/* the new vision's way back out, kept off its hero */}
               {stone && <ClassicLink className="footer-link footer-link-sm cursor-pointer" />}
-              <a className="footer-link footer-link-sm" href="#">
-                Terms
-              </a>
-              <a className="footer-link footer-link-sm" href="#">
-                Privacy
-              </a>
               <a className="footer-top group" href="#">
                 Back to top
                 <span className="inline-block -rotate-90 transition-transform duration-200 group-hover:-translate-y-[2px]">

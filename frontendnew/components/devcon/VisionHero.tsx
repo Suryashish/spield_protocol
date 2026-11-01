@@ -68,16 +68,6 @@ export default function VisionHero() {
         <TimeLines />
         <Moonlet depth={0.5} />
         <Moonlet className="vh-moonlet-far" depth={0.72} />
-        <div className="vh-meta vh-in" style={{ "--d": "100ms" } as React.CSSProperties}>
-          <span className="vh-kicker">
-            <span className="pulse-dot" aria-hidden="true" />
-            Fixed income on Stellar
-          </span>
-          <span className="vh-series" aria-hidden="true">
-            Series &middot; Dec 2026 &middot; Illustrative
-          </span>
-        </div>
-
         <div className="vh-mark" data-depth="0.42">
           <StoneTitle className="vh-in" />
         </div>
