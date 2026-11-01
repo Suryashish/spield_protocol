@@ -3900,3 +3900,63 @@ body {
     display: none;
   }
 }
+
+/* ============================================================
+   Editions: the classic page and the DevCon one
+   ============================================================ */
+/* Set before paint by the layout's bootstrap on a `?edition=devcon` load,
+   so the vault never shows ahead of the edition the link asked for. */
+[data-edition="devcon"] .edition-classic {
+  display: none;
+}
+
+/* The way in, above the hero headline. It reads as a label on the stage,
+   not as a third button: mono, quiet, one accent tag. */
+.devcon-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: clamp(18px, 2.6vh, 28px);
+  padding: 5px 14px 5px 5px;
+  border: 1px solid rgba(250, 250, 248, 0.16);
+  border-radius: 9999px;
+  background: rgba(250, 250, 248, 0.05);
+  backdrop-filter: blur(8px);
+  color: var(--onstage);
+  font-family: var(--ff-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease-v), background-color 0.2s var(--ease-v),
+    transform 0.2s var(--ease-v);
+}
+.devcon-chip:hover {
+  transform: translateY(-1px);
+  border-color: rgba(250, 250, 248, 0.34);
+  background: rgba(250, 250, 248, 0.09);
+}
+.devcon-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.devcon-chip-tag {
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.devcon-chip svg {
+  transition: transform 0.2s var(--ease-v);
+}
+.devcon-chip:hover svg {
+  transform: translateX(2px);
+}
+@media (max-width: 900px) {
+  .devcon-chip {
+    margin-bottom: clamp(12px, 1.8vh, 18px);
+  }
+}

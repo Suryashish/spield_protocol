@@ -2,6 +2,8 @@
 
 import { useInView } from "@/lib/useInView";
 import { BlendMark, StellarMark, UsdcMark } from "@/components/logos";
+import { useEdition } from "@/components/edition/Edition";
+import VisionPartners from "@/components/devcon/VisionPartners";
 
 /**
  * What Spield is built on, at the seam between the hero and the argument.
@@ -28,7 +30,7 @@ import { BlendMark, StellarMark, UsdcMark } from "@/components/logos";
  * The names link out. "Built on the Stellar ecosystem" is a claim about other
  * people's software, and a claim like that should be checkable in one click.
  */
-const PARTNERS: {
+export const PARTNERS: {
   name: string;
   role: string;
   href: string;
@@ -67,6 +69,12 @@ const PARTNERS: {
 ];
 
 export default function Partners() {
+  /* the new vision draws these as the orbits Spield sits inside
+     (components/devcon/VisionPartners.tsx), from the same data */
+  return useEdition().edition === "devcon" ? <VisionPartners /> : <ClassicPartners />;
+}
+
+function ClassicPartners() {
   /* Its own trigger: `.sheet` is thousands of pixels tall, so riding an
      ancestor's `.in` would fire this before it is anywhere near the viewport. */
   const ref = useInView<HTMLElement>(0.25);

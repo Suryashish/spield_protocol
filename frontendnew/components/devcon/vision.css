@@ -1,0 +1,2208 @@
+/* ============================================================
+   The new vision: the landing page after the DevCon poster
+   ============================================================ */
+/* Night, stone and starlight. The palette is the poster's: black, pale
+   stone, white light. The page's green is retired to white, so the
+   primary action is a lit pill on black and every "live" dot is a star.
+   Ember and the USDC blue keep their jobs in the charts but come down to
+   a warm and a cool grey, so nothing on the page is saturated except
+   light itself.
+
+   `:root[...]` outranks the `[data-theme="dark"]` block, which this
+   edition also forces, so every dark-theme rule still applies and only
+   the values below change. */
+:root[data-edition="devcon"] {
+  --canvas: #000;
+  --surface: #0b0b0b;
+  --border: #232322;
+  --ink: #f2f2ee;
+  --muted: #a3a3a0;
+  --subtle: #6c6c69;
+
+  --accent: #f4f4f0;
+  --accent-text: #f4f4f0;
+  --accent-bright: #ffffff;
+  --accent-ink: #050505;
+  --ember: #a59c90;
+  --ember-text: #c2b9ad;
+  --usdc: #8d9fbd;
+  --usdc-text: #aebbd2;
+
+  --stage: #070707;
+  --stage-edge: #1f1f1e;
+  --onstage: #f4f4f0;
+
+  --footer-bg: #000;
+  --footer-glow-strong: rgba(255, 255, 255, 0.07);
+  --footer-glow-soft: rgba(255, 255, 255, 0.025);
+}
+
+/* the only control that cannot apply here: the vision is night only */
+[data-edition="devcon"] .theme-toggle {
+  display: none;
+}
+
+/* the primary's hover was a literal green */
+[data-edition="devcon"] .btn-primary:hover {
+  background-color: #ffffff;
+  box-shadow: 0 16px 44px rgba(255, 255, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+[data-edition="devcon"] .btn-primary {
+  box-shadow: 0 10px 34px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+/* the literal ember gradients: the closing line takes moonlight instead,
+   still warmer than the white around it so "the other side" reads apart */
+[data-edition="devcon"] .close-em {
+  background-image: linear-gradient(178deg, #ffffff 6%, #d9d4cc 55%, #9c958b 96%);
+  color: #d9d4cc;
+}
+[data-edition="devcon"] .yt-link:hover {
+  color: var(--ember-text);
+}
+
+/* ============================================================
+   The hero
+   ============================================================ */
+.vh {
+  position: relative;
+  overflow: hidden;
+  background: var(--canvas);
+  color: var(--onstage);
+}
+/* The hero clips at its foot, and the far sky lags the scroll, so its
+   galaxy would end there on a hard line. This fades it into the page's
+   own black over the last stretch instead: fixed to the hero, not to the
+   moving sky, so it holds wherever the sky has drifted to. Above the far
+   sky, below the world and the copy. */
+.vh::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  height: 280px;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0), var(--canvas));
+  pointer-events: none;
+}
+
+/* ---- the scene around the world (Scene.tsx) ---- */
+/* the far sky sits behind everything and lags the scroll the most */
+.vh-far {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.vh-far-canvas {
+  display: block;
+  width: 100%;
+}
+.vh-glint {
+  position: absolute;
+  width: var(--s, 46px);
+  height: var(--s, 46px);
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, #fff 0, rgba(255, 255, 255, 0.55) 5%, rgba(255, 255, 255, 0) 22%);
+  animation: vh-breathe 6s ease-in-out infinite;
+}
+.vh-glint::before,
+.vh-glint::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.vh-glint::before {
+  width: 1px;
+  height: 100%;
+  background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.85), transparent);
+}
+.vh-glint::after {
+  width: 70%;
+  height: 1px;
+  background: linear-gradient(to right, transparent, rgba(255, 255, 255, 0.6), transparent);
+}
+.vh-glint-a {
+  left: 87%;
+  top: 200px;
+  --s: 54px;
+}
+.vh-glint-b {
+  left: 27%;
+  top: 560px;
+  --s: 34px;
+  animation-delay: -2s;
+}
+.vh-glint-c {
+  left: 79%;
+  top: 470px;
+  --s: 28px;
+  animation-delay: -4s;
+}
+@keyframes vh-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* the small moon, nearer than the galaxy and further than the mark */
+.vh-moonlet {
+  position: absolute;
+  left: 9%;
+  top: 76%;
+  width: clamp(52px, 6.4vw, 104px);
+  aspect-ratio: 1;
+  pointer-events: none;
+  will-change: transform;
+}
+.vh-moonlet svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(6px 8px 14px rgba(255, 255, 255, 0.06));
+}
+
+/* time: two hairlines that draw down as you scroll, and a marker on each
+   that travels toward the horizon with them */
+.vh-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.vh-line {
+  position: absolute;
+  top: 25%;
+  width: 1px;
+  height: 115%;
+}
+.vh-line-stroke {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.32) 18%,
+    rgba(255, 255, 255, 0.2) 70%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform-origin: top;
+  transform: scaleY(calc(0.45 + var(--p, 0) * 0.55));
+}
+.vh-line-a {
+  left: 5%;
+}
+.vh-line-b {
+  left: 93%;
+  top: 22%;
+  height: 70%;
+}
+.vh-marker {
+  position: absolute;
+  left: 0.5px;
+  top: calc(14% + var(--p, 0) * 22%);
+  background: #fff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7), 0 0 26px rgba(255, 255, 255, 0.25);
+}
+.vh-marker-diamond {
+  width: 7px;
+  height: 7px;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.vh-marker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+/* sunrise: a soft bloom on the crown, coming up as the page scrolls */
+.vh-flare {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.vh-flare-bloom {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  width: clamp(220px, 34vw, 520px);
+  height: clamp(70px, 9vw, 140px);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0));
+  opacity: calc(0.45 + var(--p, 0) * 0.55);
+}
+
+/* ---- the sky: meta line, wordmark, star ---- */
+.vh-sky {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 96px;
+}
+.vh-mark {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  margin-top: clamp(44px, 9vh, 104px);
+  will-change: transform;
+}
+.vh-mark h1 {
+  margin: 0;
+}
+.vh-word {
+  display: block;
+  width: min(88vw, 1120px);
+  height: auto;
+  overflow: visible;
+}
+/* the axis takes the spire's place in the column: in front of the sinking
+   headline, so the headline sets behind it too */
+.vh-axis {
+  position: relative;
+  z-index: 3;
+  width: 1px;
+  height: clamp(124px, 19vh, 200px);
+  margin-top: clamp(4px, 1.4vh, 16px);
+  will-change: transform;
+}
+.vh-axis-in {
+  position: absolute;
+  inset: 0;
+}
+.vh-axis-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 130%;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0),
+    rgba(255, 255, 255, 0.28) 35%,
+    rgba(255, 255, 255, 0.75) 100%
+  );
+}
+.vh-axis-marker {
+  position: absolute;
+  left: 0.5px;
+  top: calc(6% + var(--p, 0) * 80%);
+  width: 9px;
+  height: 9px;
+  background: #fff;
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.8), 0 0 32px rgba(255, 255, 255, 0.3);
+}
+
+/* the orbit is laid exactly over the world's sphere (same width, its top
+   on the crown) and sits behind it, in the same moving layer */
+.vh-orbit {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 118vw;
+  height: auto;
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  overflow: visible;
+  pointer-events: none;
+}
+.vh-orbit-path {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.11);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.vh-orbit-dot {
+  fill: #fff;
+}
+.vh-orbit-glow {
+  fill: rgba(255, 255, 255, 0.14);
+}
+
+/* the further moon: smaller, higher, on the other side */
+.vh-moonlet-far {
+  left: auto;
+  right: 7%;
+  top: 66%;
+  width: clamp(26px, 2.6vw, 42px);
+  opacity: 0.8;
+}
+
+/* out-of-focus light in front of everything; it never sits on the copy */
+.vh-near {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 100svh;
+  z-index: 4;
+  pointer-events: none;
+  will-change: transform;
+}
+.vh-bokeh {
+  position: absolute;
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 68%);
+  filter: blur(4px);
+}
+.vh-bokeh-a {
+  left: 3%;
+  top: 74%;
+  --s: 150px;
+}
+.vh-bokeh-b {
+  left: 96%;
+  top: 40%;
+  --s: 84px;
+}
+.vh-bokeh-c {
+  left: 90%;
+  top: 92%;
+  --s: 190px;
+}
+
+/* ---- the world ---- */
+/* The world's zone. Its box is stretched 50vh up (so the haze and the
+   orbit above the crown stay inside it) and ends exactly where the copy
+   begins, and the whole box is masked: the world dissolves into the night
+   over the last `--fade` of it. The mask belongs to this box, not to the
+   moving layer inside, so however far the world sinks as the page
+   scrolls, it is gone before the copy starts and never sits under it.
+   `--zone` is how much of the world shows. */
+.vh-world {
+  --zone: clamp(340px, 52vh, 580px);
+  --fade: 280px;
+  position: relative;
+  z-index: 2;
+  height: calc(50vh + var(--zone));
+  margin-top: -50vh;
+  padding-top: 50vh;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent 100%);
+}
+/* the moving layer: the sphere, its dust, orbit and sunrise. Taller than
+   the zone, because it lags the scroll */
+.vh-moon {
+  position: absolute;
+  top: 50vh;
+  left: 0;
+  right: 0;
+  height: calc(var(--zone) + 100svh);
+  will-change: transform;
+}
+/* The copy stands in the same sky as everything else: no panel of black,
+   the stars run straight through it. */
+.vh-panel {
+  position: relative;
+  z-index: 3;
+}
+/* the sphere is wider than the screen in the poster's proportion: at
+   118vw its limb leaves the frame about 0.29 of a screen-width below the
+   crown on every device, so a phone sees the same dome a monitor does */
+.vp {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 118vw;
+  height: auto;
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  overflow: visible;
+  pointer-events: none;
+}
+.vp-dust {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.vh-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(24px, 4vh, 48px) 16px clamp(72px, 12vh, 140px);
+  text-align: center;
+}
+/* ---- the line, split by the axis ---- */
+.vh-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  width: 100%;
+  max-width: 760px;
+  color: #fff;
+}
+.vh-split-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 0;
+}
+.vh-split-l {
+  align-items: flex-end;
+  text-align: right;
+}
+.vh-split-r {
+  align-items: flex-start;
+  text-align: left;
+}
+.vh-split-word {
+  font-family: var(--ff-body);
+  font-weight: 400;
+  font-size: clamp(14px, 1.35vw, 19px);
+  line-height: 1.1;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* tracking hangs off the last letter; the left half gives it back so it
+   meets the axis as closely as the right half leaves it */
+.vh-split-l .vh-split-word {
+  margin-right: -0.32em;
+}
+.vh-split-axis {
+  position: relative;
+  width: 1px;
+  margin: 0 clamp(20px, 2.6vw, 40px);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.5));
+}
+.vh-split-node {
+  position: absolute;
+  left: 0.5px;
+  top: 32%;
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7);
+}
+/* the axis carries on down into the dial */
+.vh-stem {
+  width: 1px;
+  height: clamp(30px, 5vh, 52px);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.28));
+}
+
+/* ---- the rate: a world with the term as its ring ---- */
+.vh-orbitrate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(14px, 2vh, 20px);
+  width: 100%;
+}
+.vh-ring {
+  position: relative;
+  width: min(600px, 92vw);
+  aspect-ratio: 600 / 150;
+  /* the ring's far point is 11 units below its box; lift the box by that
+     much so the axis lands on the point rather than short of it */
+  margin-top: calc(min(600px, 92vw) * -11 / 600);
+  display: grid;
+  place-items: center;
+}
+.vh-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.vh-ring-near {
+  z-index: 2;
+}
+.vh-ring-line {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.vh-tick {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 0.5s var(--ease-v);
+}
+.vh-ring-near .vh-tick {
+  stroke: rgba(255, 255, 255, 0.24);
+}
+.vh-tick-major {
+  stroke: rgba(255, 255, 255, 0.3);
+}
+/* locked: the far half comes up dimmer than the near, as light would */
+.locked .vh-ring-far .vh-tick {
+  stroke: rgba(255, 255, 255, 0.42);
+}
+.locked .vh-ring-near .vh-tick {
+  stroke: rgba(255, 255, 255, 0.85);
+}
+.locked .vh-tick-major {
+  stroke: #fff;
+}
+/* while the rate is loose, a light circles the ring looking for it */
+.vh-ring-light {
+  fill: #fff;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.9));
+  transition: opacity 0.6s var(--ease-v);
+}
+.locked .vh-ring-light {
+  opacity: 0;
+}
+/* once locked, one slow, faint light walks the ring: the term passing */
+.vh-ring-time {
+  fill: #fff;
+  opacity: 0;
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.8));
+  transition: opacity 1.2s var(--ease-v);
+}
+.locked .vh-ring-time {
+  opacity: 0.55;
+  transition-delay: 2s;
+}
+/* the tick under the pointer, and its name */
+.vh-tick.vh-tick-on {
+  stroke: #fff;
+  stroke-width: 2;
+  transition-delay: 0ms;
+}
+.vh-ring {
+  cursor: default;
+}
+.vh-day-tip {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, calc(-100% - 10px));
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.88);
+  font-family: var(--ff-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--onstage);
+  pointer-events: none;
+}
+.vh-day-tip[data-below] {
+  transform: translate(-50%, 12px);
+}
+.vh-ring-node {
+  fill: rgba(255, 255, 255, 0.45);
+  transition: fill 0.6s var(--ease-v) 1s, filter 0.6s var(--ease-v) 1s;
+}
+.locked .vh-ring-node {
+  fill: #fff;
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.9));
+}
+.vh-orbitrate .vh-rate {
+  z-index: 1;
+}
+
+/* ---- the readout ---- */
+.vh-readout-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--onstage-faint);
+}
+.vh-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+.vh-rate {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  font-size: clamp(46px, 5.6vw, 80px);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: rgba(244, 244, 240, 0.5);
+  transition: color 0.6s var(--ease-v), text-shadow 0.8s var(--ease-v);
+}
+.vh-rate .drift-lock {
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  margin-right: 0.24em;
+  transform: translateY(-52%);
+}
+.vh-rate .drift-lock svg {
+  width: 0.32em;
+  height: auto;
+}
+/* set in the display face, not mono: mono gives the point a full cell and
+   the rate read as "8 . 42". Tabular figures keep it still while it drifts. */
+.vh-rate-num {
+  font-family: var(--ff-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+.vh-unit {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  margin-left: 0.12em;
+  line-height: 1;
+}
+.vh-pc {
+  font-family: var(--ff-display);
+  font-size: 0.42em;
+  opacity: 0.8;
+}
+.vh-unit-word {
+  margin-top: 0.45em;
+  font-family: var(--ff-mono);
+  font-size: max(10px, 0.14em);
+  letter-spacing: 0.14em;
+  line-height: 1.35;
+  text-transform: uppercase;
+  color: var(--onstage-faint);
+  text-shadow: none;
+}
+.locked .vh-unit-word {
+  color: var(--onstage-dim);
+}
+/* while the rate is loose it flickers, a reading not yet settled */
+.vh-orbitrate:not(.locked) .vh-rate-num {
+  animation: vh-flicker 1.6s steps(1, end) infinite;
+}
+@keyframes vh-flicker {
+  0%, 100% { opacity: 1; }
+  32% { opacity: 0.72; }
+  38% { opacity: 1; }
+  71% { opacity: 0.84; }
+  76% { opacity: 1; }
+}
+.locked .vh-rate {
+  color: #fff;
+  text-shadow: 0 0 34px rgba(255, 255, 255, 0.35);
+}
+/* and when it locks, it flares once */
+.locked .vh-rate-num {
+  animation: vh-flare 1.1s var(--ease-v) 0.15s both;
+}
+@keyframes vh-flare {
+  0% { text-shadow: 0 0 34px rgba(255, 255, 255, 0.35); transform: scale(1); }
+  30% { text-shadow: 0 0 60px rgba(255, 255, 255, 0.95), 0 0 14px rgba(255, 255, 255, 0.8); transform: scale(1.04); }
+  100% { text-shadow: 0 0 34px rgba(255, 255, 255, 0.35); transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vh-orbitrate .vh-rate-num {
+    animation: none !important;
+  }
+  .vh-ring-time {
+    display: none;
+  }
+}
+.vh-status {
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--onstage-dim);
+  min-height: 1.4em;
+}
+
+.vh-actions {
+  margin-top: clamp(28px, 4vh, 44px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+/* ---- arrival: everything resolves out of the dark, the word first ---- */
+.vh-in {
+  animation: vh-arrive 1.4s var(--ease-reveal) both;
+  animation-delay: var(--d, 0ms);
+}
+.vh-mark > .vh-in {
+  animation-duration: 2s;
+  animation-delay: 150ms;
+}
+@keyframes vh-arrive {
+  from {
+    opacity: 0;
+    filter: blur(10px);
+    transform: translateY(14px);
+  }
+}
+
+/* ============================================================
+   The sections, on the night page
+   ============================================================ */
+/* No sheet: the vision does not recede, so the sections simply continue
+   on the same black the world's interior has already become. */
+.vision-body {
+  position: relative;
+  isolation: isolate;
+  background: var(--canvas);
+  /* clip, not overflow: it also clips the fixed starfield, which would
+     otherwise paint over the hero's own sky */
+  clip-path: inset(0);
+}
+.vision-sections {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---- the way down: the beam from the core into the stream (Descent.tsx) ---- */
+.vd {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.vd-beam {
+  --lit: 0;
+  position: absolute;
+  left: 50%;
+  width: 40px;
+  margin-left: -20px;
+  /* out from behind the core's glow, and away across the top of the stream */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 56px, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 56px, #000 72%, transparent 100%);
+}
+.vd[data-from="foot"] .vd-beam {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 40%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 40%, #000 72%, transparent 100%);
+}
+/* everything the beam carries is cut off at how far it has poured */
+.vd-lit {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 0 calc((1 - var(--lit)) * 100%) 0);
+}
+.vd-line {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, #fff, rgba(255, 255, 255, 0.85) 35%, var(--usdc));
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.35);
+}
+.vd-haze {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.16), color-mix(in srgb, var(--usdc) 22%, transparent));
+  filter: blur(7px);
+}
+.vd-drop {
+  position: absolute;
+  left: calc(50% + var(--x));
+  top: 0;
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.9);
+  animation: vd-fall var(--dur) linear var(--delay) infinite both;
+}
+@keyframes vd-fall {
+  from {
+    top: 0;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  to {
+    top: 100%;
+    opacity: 0.2;
+  }
+}
+/* the spark at the tip while it pours */
+.vd-head {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--lit) * 100%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 8px 2px rgba(255, 255, 255, 0.85), 0 0 26px 8px color-mix(in srgb, var(--usdc) 45%, transparent);
+  opacity: 0;
+  transition: opacity 0.3s var(--ease-v);
+}
+.vd[data-pouring="true"] .vd-head {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vd-drop {
+    display: none;
+  }
+}
+
+/* ---- the starfield (Backdrop.tsx) ---- */
+.vb-stars {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.vb-stars-sheet {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(100% + 900px);
+  background-repeat: repeat;
+  will-change: transform;
+}
+.vb-stars-near {
+  opacity: 0.8;
+}
+
+/* ---- the objects ---- */
+.vb {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.vb-item {
+  position: absolute;
+  top: 0;
+  transform: translate3d(-50%, calc(-50% + var(--ty, 0px)), 0);
+  will-change: transform;
+}
+/* the worlds: square, their own atmosphere around them */
+.vb-orb {
+  aspect-ratio: 1;
+}
+.vb-orb-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+/* The closing world rises behind the closing card, its crown 170px above
+   the footer's plate, and dissolves before it reaches that plate rather
+   than meeting it. The SVG keeps 80/1160 of its width above the limb for
+   the haze, which at 130vw is ~9vw: the apex is that far below its top. */
+.vb-crown {
+  transform: translate3d(-50%, calc(-9vw - 170px + var(--ty, 0px)), 0);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(9vw + 50px), transparent calc(9vw + 160px));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(9vw + 50px), transparent calc(9vw + 160px));
+}
+.vb-item .vb-moonlet {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 100%;
+}
+/* time: the hero's hairline and diamond, drawn as the object crosses */
+.vb-line {
+  height: 64vh;
+}
+.vb-line .vh-marker {
+  top: calc(12% + var(--p, 0) * 64%);
+}
+.vb-line .vh-line-stroke {
+  transform: scaleY(calc(0.35 + var(--p, 0) * 0.65));
+}
+.vb-glint {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  height: auto;
+  transform: none;
+  --s: 100%;
+}
+/* a band of the galaxy: a long soft haze laid across at an angle */
+.vb-band {
+  height: 34vh;
+}
+.vb-band-haze {
+  position: absolute;
+  inset: 0;
+  rotate: -14deg;
+  background: radial-gradient(50% 50% at 50% 50%, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 70%);
+  filter: blur(18px);
+}
+/* an eclipse: a small moon crossing a burst of light */
+.vb-eclipse {
+  aspect-ratio: 1;
+}
+.vb-eclipse-in {
+  position: absolute;
+  inset: 0;
+}
+.vb-eclipse-light {
+  position: absolute;
+  left: 62%;
+  top: 40%;
+  width: 150%;
+  height: 150%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.85) 0,
+    rgba(255, 255, 255, 0.35) 6%,
+    rgba(255, 255, 255, 0.08) 22%,
+    rgba(255, 255, 255, 0) 50%
+  );
+}
+.vb-item .vb-eclipse-moon {
+  position: absolute;
+  left: 18%;
+  top: 18%;
+  width: 64%;
+}
+
+/* The closing card is left clear so the last world shows as one surface.
+   A tinted, blurred panel (and its own bottom glow) stopped at the card's
+   edge, so the top of the world sat under a grey wash and the rest of it,
+   below the card, did not. */
+[data-edition="devcon"] .close {
+  background: none;
+  box-shadow: none;
+}
+[data-edition="devcon"] .close-glow {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .vh-sky {
+    padding-top: 92px;
+  }
+  .vh-mark {
+    margin-top: 52px;
+  }
+  .vh-word {
+    width: 92vw;
+  }
+  .vh-axis {
+    height: 116px;
+  }
+  /* the world is only ~460px across here, so it needs less room above the
+     copy, and the copy can start sooner after the fade */
+  .vh-world {
+    --zone: clamp(240px, 34vh, 300px);
+    --fade: 170px;
+  }
+  .vh-content {
+    padding-top: 28px;
+  }
+  .vh-moonlet-far {
+    right: auto;
+    left: 12%;
+    top: 74%;
+    width: 22px;
+  }
+  .vh-bokeh-a {
+    --s: 90px;
+  }
+  .vh-bokeh-b {
+    display: none;
+  }
+  .vh-bokeh-c {
+    --s: 120px;
+  }
+  .vh-moonlet {
+    left: auto;
+    right: 7%;
+    top: 70%;
+    width: 40px;
+  }
+  /* the axis carries the marker on a phone; a second one beside it is noise */
+  .vh-line-a {
+    display: none;
+  }
+  .vh-line-b {
+    display: none;
+  }
+  .vh-glint-a {
+    left: 88%;
+    top: 120px;
+    --s: 40px;
+  }
+  .vh-glint-c {
+    display: none;
+  }
+  .vh-split-word {
+    font-size: 12px;
+    letter-spacing: 0.18em;
+  }
+  .vh-split-l .vh-split-word {
+    margin-right: -0.18em;
+  }
+  .vh-split-axis {
+    margin: 0 14px;
+  }
+  /* the classic hero drops the marker from this line on a phone too */
+  .vh-dot-illus {
+    display: none;
+  }
+  /* edge hairlines crowd a phone's margin; the worlds and moons carry it */
+  .vb-wide {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vh-in,
+  .vh-glint {
+    animation: none;
+  }
+}
+
+/* ============================================================
+   The mechanism's three beats, drawn (VisionReel.tsx)
+   ============================================================ */
+.vr {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.vr text {
+  fill: rgba(250, 250, 248, 0.42);
+}
+.vr-label {
+  font-family: var(--ff-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  fill: rgba(250, 250, 248, 0.85) !important;
+}
+.vr-label-dim {
+  fill: rgba(250, 250, 248, 0.4);
+}
+.vr-tag {
+  font-family: var(--ff-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.vr .vr-tag-on {
+  fill: rgba(250, 250, 248, 0.8);
+}
+.vr .vr-who {
+  font-family: var(--ff-display);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  fill: #f4f4f0;
+}
+.vr .vr-what {
+  font-family: var(--ff-body);
+  font-size: 10.5px;
+  fill: rgba(250, 250, 248, 0.5);
+}
+.vr .vr-value {
+  font-family: var(--ff-mono);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  fill: #fff;
+}
+.vr .vr-big {
+  font-family: var(--ff-display);
+  font-size: 46px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  fill: #fff;
+}
+.vr-body {
+  fill: #fff;
+}
+.vr-body-dim {
+  fill: rgba(255, 255, 255, 0.6);
+}
+.vr-ring {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 0.8;
+}
+.vr-wave {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 0.8;
+}
+.vr-guide {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 4;
+}
+.vr-axis {
+  stroke: rgba(255, 255, 255, 0.28);
+  stroke-width: 0.8;
+}
+.vr-diamond {
+  fill: #fff;
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.8));
+}
+.vr-pt {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.5));
+}
+.vr-yt {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.42);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+}
+.vr-star {
+  fill: #fff;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.9));
+}
+
+/* ============================================================
+   The questions (VisionFAQ.tsx): your questions draw the map
+   ============================================================ */
+.vf {
+  position: relative;
+  z-index: 2;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: clamp(40px, 6vh, 80px) clamp(20px, 4vw, 48px) clamp(80px, 10vh, 130px);
+}
+.vf-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
+  gap: clamp(40px, 6vw, 96px);
+  align-items: start;
+}
+.vf-side {
+  position: sticky;
+  top: 112px;
+}
+.vf-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 15px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: rgba(11, 11, 11, 0.6);
+  font-family: var(--ff-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.vf-title {
+  margin-top: 24px;
+  max-width: 11em;
+  font-family: var(--ff-display);
+  font-size: clamp(34px, 3.9vw, 58px);
+  font-weight: 700;
+  line-height: 1.03;
+  letter-spacing: -0.028em;
+  text-wrap: balance;
+}
+.vf-serif {
+  font-family: var(--ff-serif);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 1.04em;
+  color: var(--accent-text);
+}
+.vf-sub {
+  margin-top: 18px;
+  max-width: 30em;
+  font-size: clamp(15px, 1.2vw, 17px);
+  line-height: 1.6;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.vf-sub strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* the constellation */
+.vf-map {
+  margin-top: clamp(28px, 4vh, 44px);
+  max-width: 380px;
+}
+.vf-map svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.vf-map-ghost {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 4;
+}
+.vf-map-line {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.32);
+  stroke-width: 0.8;
+  stroke-linejoin: round;
+}
+.vf-star {
+  cursor: pointer;
+}
+.vf-star-hit {
+  fill: transparent;
+}
+.vf-star-halo {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0);
+  stroke-width: 0.8;
+  transition: stroke 0.3s var(--ease-v);
+}
+.vf-star-core {
+  fill: rgba(255, 255, 255, 0.5);
+  transition: fill 0.3s var(--ease-v), r 0.3s var(--ease-v);
+}
+.vf-star[data-on="true"] .vf-star-core {
+  fill: #fff;
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.9));
+}
+.vf-star[data-hover="true"] .vf-star-halo {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+
+/* the questions, on a hairline of time */
+.vf-list {
+  position: relative;
+  padding-left: 30px;
+}
+.vf-list::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0),
+    rgba(255, 255, 255, 0.22) 6%,
+    rgba(255, 255, 255, 0.22) 94%,
+    rgba(255, 255, 255, 0)
+  );
+}
+.vf-item {
+  position: relative;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.vf-node {
+  position: absolute;
+  left: -30px;
+  top: 30px;
+  width: 9px;
+  height: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: var(--canvas);
+  transform: rotate(45deg);
+  transition: background 0.3s var(--ease-v), border-color 0.3s var(--ease-v),
+    box-shadow 0.3s var(--ease-v);
+}
+.vf-item[data-hover="true"] .vf-node {
+  border-color: rgba(255, 255, 255, 0.85);
+}
+.vf-item[data-open="true"] .vf-node {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7), 0 0 24px rgba(255, 255, 255, 0.25);
+}
+.vf-h {
+  margin: 0;
+}
+.vf-q {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 16px;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 22px 0;
+  text-align: left;
+  cursor: pointer;
+}
+.vf-n {
+  font-family: var(--ff-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--subtle);
+  transition: color 0.3s var(--ease-v);
+}
+.vf-q-text {
+  font-size: clamp(15.5px, 1.25vw, 17.5px);
+  font-weight: 500;
+  line-height: 1.4;
+  color: rgba(244, 244, 240, 0.78);
+  transition: color 0.3s var(--ease-v);
+}
+.vf-item[data-hover="true"] .vf-q-text,
+.vf-item[data-open="true"] .vf-q-text {
+  color: var(--ink);
+}
+.vf-item[data-open="true"] .vf-n {
+  color: var(--ink);
+}
+/* a thin plus that turns to a minus */
+.vf-mark {
+  position: relative;
+  align-self: center;
+  width: 12px;
+  height: 12px;
+}
+.vf-mark::before,
+.vf-mark::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 12px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.6);
+  transition: transform 0.35s var(--ease-v);
+}
+.vf-mark::after {
+  transform: rotate(90deg);
+}
+.vf-item[data-open="true"] .vf-mark::after {
+  transform: rotate(0deg);
+}
+.vf-q:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.vf-a {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.5s var(--ease-v);
+}
+.vf-item[data-open="true"] .vf-a {
+  grid-template-rows: 1fr;
+}
+.vf-a-clip {
+  overflow: hidden;
+}
+.vf-a-inner {
+  padding: 0 28px 24px 64px;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.35s var(--ease-v), transform 0.45s var(--ease-v);
+}
+.vf-item[data-open="true"] .vf-a-inner {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.08s;
+}
+.vf-a-inner p {
+  max-width: 38em;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.vf-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--ink);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+  padding-bottom: 2px;
+  transition: border-color 0.2s var(--ease-v);
+}
+.vf-link:hover {
+  border-color: #fff;
+}
+
+@media (max-width: 900px) {
+  .vf-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+  .vf-side {
+    position: relative;
+    top: 0;
+    text-align: center;
+  }
+  .vf-title,
+  .vf-sub {
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .vf-map {
+    margin-left: auto;
+    margin-right: auto;
+    max-width: 300px;
+  }
+  .vf-list {
+    padding-left: 24px;
+  }
+  .vf-node {
+    left: -24px;
+  }
+  .vf-q {
+    grid-template-columns: 40px minmax(0, 1fr) 14px;
+    gap: 10px;
+    padding: 18px 0;
+  }
+  .vf-a-inner {
+    padding: 0 8px 20px 50px;
+  }
+}
+
+/* ============================================================
+   The footer's monument, cut in stone (SiteFooter.tsx)
+   ============================================================ */
+/* The same mark, at the same size, rising out of the same mask; only the
+   fill changes, from a flat gradient to the hero's stone. It keeps the
+   classic mark's fade toward the floor, so it still reads as cut into
+   the plate rather than standing on it. */
+.footer-mark.footer-mark-stone {
+  background: none;
+  -webkit-text-fill-color: initial;
+  line-height: 0;
+}
+.footer-mark-stone svg {
+  display: block;
+  width: 97%;
+  margin: 0 auto;
+  height: auto;
+  overflow: visible;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.82) 12%, rgba(0, 0, 0, 0.42) 58%, rgba(0, 0, 0, 0.1) 92%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.82) 12%, rgba(0, 0, 0, 0.42) 58%, rgba(0, 0, 0, 0.1) 92%);
+}
+
+/* ============================================================
+   Built on (VisionPartners.tsx): the orbits Spield sits inside
+   ============================================================ */
+.vps {
+  position: relative;
+  z-index: 2;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: clamp(44px, 6vh, 80px) clamp(20px, 4vw, 48px) clamp(40px, 6vh, 80px);
+}
+.vps-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  text-align: center;
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+/* hairlines either side of the label, fading out */
+.vps-eyebrow::before,
+.vps-eyebrow::after {
+  content: "";
+  width: clamp(40px, 8vw, 120px);
+  height: 1px;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.22));
+}
+.vps-eyebrow::after {
+  background: linear-gradient(to left, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.22));
+}
+.vps-stage {
+  position: relative;
+  margin-top: clamp(16px, 3vh, 32px);
+}
+.vps-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.vps-ring-path {
+  fill: none;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 0.35s var(--ease-v);
+}
+.vps-ring-light {
+  fill: #fff;
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.8));
+}
+/* hovering a layer lights its ring */
+.vps-ring {
+  transition: opacity 0.35s var(--ease-v);
+}
+.vps-stage[data-hover]:not([data-hover=""]) .vps-ring {
+  opacity: 0.45;
+}
+.vps-stage[data-hover="USDC"] [data-ring="USDC"],
+.vps-stage[data-hover="Blend"] [data-ring="Blend"],
+.vps-stage[data-hover="Stellar"] [data-ring="Stellar"] {
+  opacity: 1;
+}
+.vps-stage[data-hover="USDC"] [data-ring="USDC"] .vps-ring-path,
+.vps-stage[data-hover="Blend"] [data-ring="Blend"] .vps-ring-path,
+.vps-stage[data-hover="Stellar"] [data-ring="Stellar"] .vps-ring-path {
+  stroke-width: 1.5;
+}
+.vps-core-node {
+  fill: #fff;
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.85));
+}
+.vps-core-label {
+  position: absolute;
+  left: 50%;
+  top: var(--core-y, 50%);
+  transform: translate(-50%, 18px);
+  font-family: var(--ff-mono);
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--onstage);
+}
+.vps-nodes {
+  position: absolute;
+  inset: 0;
+}
+.vps-node {
+  position: absolute;
+  transform: translate(-50%, -26px);
+}
+.vps-node a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+/* each mark rides its ring in a small dark world of its own */
+.vps-orb {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, #1d1d1c, #050505 70%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.9);
+  transition: border-color 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.vps-mark {
+  opacity: 0.75;
+  filter: grayscale(1);
+  transition: filter 0.3s var(--ease-v), opacity 0.3s var(--ease-v);
+}
+.vps-node a:hover .vps-orb,
+.vps-node a:focus-visible .vps-orb {
+  border-color: rgba(255, 255, 255, 0.6);
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.9), 0 0 24px rgba(255, 255, 255, 0.2);
+}
+.vps-node a:hover .vps-mark,
+.vps-node a:focus-visible .vps-mark {
+  opacity: 1;
+  filter: grayscale(0);
+}
+.vps-name {
+  margin-top: 4px;
+  font-family: var(--ff-display);
+  font-size: clamp(15px, 1.4vw, 18px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.vps-role {
+  font-family: var(--ff-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--subtle);
+  white-space: nowrap;
+}
+.vps-node a:focus-visible {
+  outline: none;
+}
+/* the labels sit across the rings; a halo of night lifts them off the lines */
+.vps-node .vps-name,
+.vps-node .vps-role,
+.vps-core-label {
+  text-shadow: 0 0 6px #000, 0 0 12px #000, 0 0 18px #000;
+}
+
+/* one frame per width: the wide one, or the phone's taller one */
+.vps-tall {
+  display: none;
+}
+@media (max-width: 720px) {
+  .vps-wide {
+    display: none;
+  }
+  .vps-tall {
+    display: block;
+    /* a little past the page gutter, so the outer ring has the width */
+    margin-inline: -8px;
+  }
+  .vps-eyebrow::before,
+  .vps-eyebrow::after {
+    display: none;
+  }
+  .vps-node {
+    transform: translate(-50%, -21px);
+  }
+  .vps-node a {
+    gap: 4px;
+  }
+  .vps-orb {
+    width: 42px;
+    height: 42px;
+    box-shadow: 0 0 0 5px rgba(0, 0, 0, 0.9);
+  }
+  .vps-mark {
+    scale: 0.8;
+  }
+  .vps-name {
+    margin-top: 2px;
+    font-size: 15px;
+  }
+  /* the roles can take two lines here rather than run off the edge */
+  .vps-role {
+    max-width: 118px;
+    font-size: 8.5px;
+    line-height: 1.5;
+    letter-spacing: 0.12em;
+    white-space: normal;
+  }
+}
+
+/* ---- the rate's one line (VisionHero.tsx, Readout) ---- */
+/* the rate in money. It keeps its room while the rate is loose, so
+   nothing below it jumps, and comes up once the ticks have. */
+.vh-money {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.4em;
+  margin-top: 6px;
+  font-family: var(--ff-display);
+  font-size: clamp(17px, 1.5vw, 21px);
+  letter-spacing: -0.01em;
+  color: var(--onstage-dim);
+  opacity: 0;
+  transform: translateY(8px);
+  filter: blur(4px);
+  transition: opacity 0.9s var(--ease-v), transform 0.9s var(--ease-v), filter 0.9s var(--ease-v);
+}
+.locked .vh-money {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition-delay: 0.65s;
+}
+.vh-money strong {
+  font-weight: 500;
+  color: var(--onstage);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vh-money-out {
+  color: #fff;
+}
+.vh-money-arrow {
+  display: inline-grid;
+  color: var(--onstage-faint);
+}
+.vh-money-info {
+  display: inline-grid;
+  place-items: center;
+  margin-left: 0.15em;
+  padding: 2px;
+  border-radius: 50%;
+  color: var(--onstage-faint);
+  cursor: help;
+  transition: color 0.2s var(--ease-v);
+}
+.vh-money-info:hover,
+.vh-money-info[aria-expanded="true"] {
+  color: var(--onstage);
+}
+.vh-money-note {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  z-index: 4;
+  width: min(320px, 86vw);
+  padding: 10px 14px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #0c0c0c;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  font-family: var(--ff-body);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--onstage-dim);
+}
+
+/* ---- the vault, as a trajectory (VisionVault.tsx) ---- */
+.vv {
+  max-width: 1120px;
+  margin: clamp(36px, 6vh, 64px) auto 0;
+}
+.vv-sky {
+  position: relative;
+}
+/* the drawing's own box, always the curve's shape, so everything hung
+   off it by percentage lands on the curve at any width */
+.vv-plot {
+  position: relative;
+  aspect-ratio: 1000 / 300;
+}
+.vv-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+/* the year: a dotted, faint path the lit stretch runs along */
+.vv-curve {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+  stroke-dasharray: 2 5;
+  vector-effect: non-scaling-stroke;
+}
+/* the stretch this deposit runs: drawn when the section arrives, and
+   re-cut at the chosen node whenever the date changes */
+.vv-lit {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 0 1;
+  transition: stroke-dasharray 1.1s var(--ease-v), stroke 0.5s var(--ease-v);
+}
+.vv-lit-glow {
+  stroke-width: 7;
+  opacity: 0.16;
+  filter: blur(4px);
+}
+.in .vv-lit {
+  stroke-dasharray: var(--frac) 1;
+  transition-delay: 0.35s;
+}
+.in .vv-lit:not(.vv-lit-glow) {
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.55));
+}
+.vv-axis {
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: x1 0.6s var(--ease-v), x2 0.6s var(--ease-v), y1 0.6s var(--ease-v);
+}
+.vv-today {
+  fill: #fff;
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.85));
+}
+.vv-diamond {
+  fill: #070707;
+  stroke: rgba(255, 255, 255, 0.55);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: fill 0.4s var(--ease-v), stroke 0.4s var(--ease-v);
+}
+.vv-node[data-on="true"] .vv-diamond {
+  fill: #fff;
+  stroke: #fff;
+  filter: drop-shadow(0 0 7px rgba(255, 255, 255, 0.9));
+}
+/* declined: the curve goes to moonlight and the node is left hollow */
+.vv[data-state="declined"] .vv-lit {
+  stroke: var(--ember);
+  opacity: 0.6;
+}
+.vv[data-state="declined"] .vv-lit-glow {
+  opacity: 0;
+}
+.vv[data-state="declined"] .vv-node[data-on="true"] .vv-diamond {
+  fill: #070707;
+  stroke: var(--ember);
+  filter: none;
+}
+.vv[data-state="declined"] .vv-node-halo {
+  opacity: 0;
+}
+
+.vv-today-label {
+  position: absolute;
+  transform: translate(-50%, 22px);
+  font-family: var(--ff-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--onstage-dim);
+}
+/* each date hangs up and to the left of its node, where the curve,
+   rising to the right, is always lower */
+.vv-term {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  transform: translate(calc(-100% + 18px), calc(-100% - 14px));
+  text-align: right;
+  cursor: pointer;
+  transition: background-color 0.25s var(--ease-v);
+}
+.vv-term:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.vv-term:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.6);
+  outline-offset: 2px;
+}
+.vv-term-date {
+  font-family: var(--ff-display);
+  font-size: clamp(14px, 1.2vw, 17px);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  color: var(--onstage-dim);
+  transition: color 0.3s var(--ease-v);
+}
+.vv-term-meta {
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  color: var(--onstage-faint);
+  transition: color 0.3s var(--ease-v);
+}
+.vv-term[aria-pressed="true"] .vv-term-date {
+  color: #fff;
+}
+.vv-term[aria-pressed="true"] .vv-term-meta {
+  color: var(--onstage-dim);
+}
+
+/* ---- money in, money out ---- */
+.vv-ends {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(32px, 6vw, 96px);
+  margin-top: clamp(28px, 4vh, 44px);
+}
+.vv-label {
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--onstage-faint);
+}
+.vv-unit {
+  flex: none;
+  font-family: var(--ff-mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--onstage-faint);
+}
+.vv-field {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  transition: border-color 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.vv-field:focus-within {
+  border-color: transparent;
+  box-shadow: inset 0 -1px 0 #fff, 0 6px 18px -12px rgba(255, 255, 255, 0.6);
+}
+.vv-field[data-over="true"] {
+  border-color: color-mix(in srgb, var(--ember) 60%, transparent);
+}
+.vv-amount {
+  flex: 0 1 auto;
+  field-sizing: content;
+  min-width: 3ch;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--ff-display);
+  font-size: clamp(40px, 4.6vw, 64px);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+.vv-amount:focus-visible {
+  outline: none;
+}
+.vv-amount::placeholder {
+  color: var(--onstage-faint);
+}
+.vv-presets,
+.vv-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.vv-chip {
+  padding: 7px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  font-family: var(--ff-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--onstage-dim);
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease-v), background-color 0.2s var(--ease-v), color 0.2s var(--ease-v);
+}
+@media (pointer: coarse) {
+  .vv-chip {
+    padding: 11px 16px;
+  }
+}
+.vv-chip:hover {
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #fff;
+}
+.vv-chip[aria-pressed="true"] {
+  border-color: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.vv-cap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: clamp(22px, 3vh, 30px);
+}
+.vv-cap-track {
+  position: relative;
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.vv-cap-fill {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  height: 3px;
+  width: var(--fill);
+  border-radius: 3px;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.6);
+  transition: width 0.5s var(--ease-v), background-color 0.3s var(--ease-v);
+}
+.vv-cap[data-over="true"] .vv-cap-fill {
+  background: var(--ember);
+  box-shadow: none;
+}
+.vv-cap-num {
+  font-family: var(--ff-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--onstage-faint);
+  white-space: nowrap;
+}
+.vv-cap[data-over="true"] .vv-cap-num {
+  color: var(--ember-text);
+}
+
+/* the right-hand end: what comes back, set like the hero's rate */
+.vv-out {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+}
+.vv-out-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.vv-out-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.vv-payout {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 8px;
+}
+.vv-payout-num {
+  font-family: var(--ff-display);
+  font-size: clamp(48px, 6vw, 88px);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  text-shadow: 0 0 40px rgba(255, 255, 255, 0.28);
+}
+.vv-on {
+  margin-top: 10px;
+  font-size: clamp(15px, 1.2vw, 17px);
+  color: var(--onstage-dim);
+}
+.vv-on strong {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+/* the hollow dot only, no word */
+.vv-illus {
+  gap: 0;
+}
+.vv-decline {
+  max-width: 14em;
+  margin-top: 10px;
+  font-family: var(--ff-display);
+  font-size: clamp(24px, 2.6vw, 34px);
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  color: var(--ember-text);
+}
+.vv-decline-sub {
+  max-width: 30em;
+  margin-top: 12px;
+  font-size: 14.5px;
+  line-height: 1.6;
+  text-wrap: pretty;
+  color: var(--onstage-dim);
+}
+.vv-decline-sub strong {
+  font-weight: 500;
+  color: #fff;
+}
+.vv-out .vv-fixes {
+  justify-content: flex-end;
+}
+
+/* a phone: the dates leave the curve for a row beneath it, and the two
+   ends stack, money in above money out */
+@media (max-width: 720px) {
+  /* room under the drawing for the row of dates */
+  .vv-sky {
+    padding-bottom: 104px;
+  }
+  .vv-today-label {
+    transform: translate(-30%, 12px);
+    font-size: 9px;
+  }
+  .vv-terms {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 30px);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .vv-term {
+    position: static;
+    transform: none;
+    align-items: flex-start;
+    text-align: left;
+    padding: 10px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .vv-term[aria-pressed="true"] {
+    border-color: rgba(255, 255, 255, 0.6);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .vv-term-date {
+    font-size: 13px;
+    white-space: normal;
+  }
+  .vv-term-meta {
+    font-size: 9.5px;
+    letter-spacing: 0.02em;
+  }
+  .vv-ends {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+  .vv-out,
+  .vv-out-body {
+    align-items: flex-start;
+    text-align: left;
+  }
+  .vv-out .vv-fixes {
+    justify-content: flex-start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vv-lit,
+  .vv-axis,
+  .vv-cap-fill {
+    transition: none;
+  }
+}
+
+/* the status line here has three items, not four: the classic phone grid
+   (two by two, dots hidden) would strand the third on a row of its own, so
+   the new vision keeps it as one dotted line */
+@media (max-width: 560px) {
+  [data-edition="devcon"] .trust-status {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 9px;
+  }
+  [data-edition="devcon"] .trust-status > span[aria-hidden="true"] {
+    display: inline;
+  }
+}

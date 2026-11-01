@@ -6,6 +6,7 @@ import { SunIcon, MoonIcon } from "@/components/icons";
 import BrandMark from "@/components/BrandMark";
 import WaitlistDialog from "@/components/WaitlistDialog";
 import { SITE } from "@/lib/seo/site";
+import { useEdition } from "@/components/edition/Edition";
 
 /**
  * Rooted paths, not bare fragments. The nav is on every page now, and
@@ -28,6 +29,12 @@ const LINKS: Array<{ label: string; href: string }> = [
 ];
 
 export default function SiteNav() {
+  /* On the new vision the landing anchors stay in the same document: a
+     rooted `/#vault` would drop `?edition=devcon` from the URL while the
+     page kept showing the vision, and a reload would land on classic. */
+  const { edition } = useEdition();
+  const vision = edition === "devcon";
+  const linkHref = (href: string) => (vision ? href.replace(/^\/#/, "#") : href);
   const navRef = useRef<HTMLElement>(null);
   const gliderRef = useRef<HTMLSpanElement>(null);
   const visibleRef = useRef(false);
@@ -112,7 +119,7 @@ export default function SiteNav() {
     >
       <Link
         className="flex items-center gap-[10px] font-display text-[21px] font-bold tracking-[-0.02em]"
-        href="/"
+        href={vision ? "/?edition=devcon" : "/"}
         aria-label="Spield home"
       >
         <BrandMark />
@@ -130,7 +137,7 @@ export default function SiteNav() {
         {LINKS.map(({ label, href }) => (
           <Link
             key={label}
-            href={href}
+            href={linkHref(href)}
             onPointerEnter={show}
             onFocus={show}
             className="relative z-1 rounded-full px-[15px] py-2 text-[14.5px] font-medium text-muted transition-colors duration-250 hover:text-ink"
@@ -172,7 +179,7 @@ export default function SiteNav() {
         <button
           type="button"
           onClick={toggleTheme}
-          className="grid size-10 place-items-center rounded-full border border-line bg-surface/90 text-muted shadow-float-sm transition-all duration-200 hover:-translate-y-px hover:border-muted hover:text-ink"
+          className="theme-toggle grid size-10 place-items-center rounded-full border border-line bg-surface/90 text-muted shadow-float-sm transition-all duration-200 hover:-translate-y-px hover:border-muted hover:text-ink"
           aria-label="Toggle theme"
         >
           <SunIcon />
@@ -209,7 +216,7 @@ export default function SiteNav() {
         {LINKS.map(({ label, href }) => (
           <Link
             key={label}
-            href={href}
+            href={linkHref(href)}
             tabIndex={menuOpen ? 0 : -1}
             onClick={() => setMenuOpen(false)}
             className="flex min-h-[46px] items-center rounded-xl px-4 text-[15px] font-medium text-ink transition-colors duration-200 hover:bg-canvas active:bg-canvas"

@@ -5,6 +5,8 @@ import Link from "next/link";
 import { FAQ_ITEMS } from "@/lib/faq";
 import { useInView } from "@/lib/useInView";
 import { ArrowRight } from "@/components/icons";
+import { useEdition } from "@/components/edition/Edition";
+import VisionFAQ from "@/components/devcon/VisionFAQ";
 
 /**
  * The questions, answered.
@@ -21,6 +23,13 @@ import { ArrowRight } from "@/components/icons";
  * three trades above it, so the two blocks read as one page.
  */
 export default function FAQ() {
+  /* the new vision redraws this section around the same questions
+     (components/devcon/VisionFAQ.tsx); the two are separate components so
+     neither carries the other's hooks */
+  return useEdition().edition === "devcon" ? <VisionFAQ /> : <ClassicFAQ />;
+}
+
+function ClassicFAQ() {
   const sectionRef = useInView<HTMLElement>(0.1);
   const statementRef = useInView<HTMLDivElement>(0.25, "seen");
   /* a set, not an index — this is a reference block, and comparing two

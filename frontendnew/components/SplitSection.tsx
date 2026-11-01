@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useInView } from "@/lib/useInView";
 import DepositFlow from "@/components/DepositFlow";
 import { MECHANISM, beatLabel } from "@/lib/mechanism";
+import { useEdition } from "@/components/edition/Edition";
+import VisionReel from "@/components/devcon/VisionReel";
 
 /**
  * Section 2 — "the mechanism". A centred statement, then the three
@@ -167,6 +169,7 @@ export default function SplitSection() {
                 <StepCard
                   key={step.index}
                   step={step}
+                  beat={i}
                   /* null hands playback back to the card's own observer —
                      the fallback for anything that neither swipes nor hovers */
                   active={driven ? onScreen && i === liveIndex : null}
@@ -202,11 +205,14 @@ export default function SplitSection() {
 
 function StepCard({
   step,
+  beat,
   active,
   warm,
   onHover,
 }: {
   step: Step;
+  /** its place in the mechanism, 0 to 2 */
+  beat: number;
   /** true plays, false coasts to a stop, null = self-manage on visibility */
   active: boolean | null;
   /** the row is in view — buffer the whole clip before it is wanted */
@@ -215,6 +221,10 @@ function StepCard({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playable, setPlayable] = useState(true);
+  /* The new vision tells the same beat as a drawn scene instead of the
+     reel (components/devcon/VisionReel.tsx). It takes the same play/hold
+     signal, so the deal, the hover and the deck drive it unchanged. */
+  const vision = useEdition().edition === "devcon";
 
   // no hover pointer: fall back to playing whenever the card is on screen
   useEffect(() => {
@@ -272,7 +282,9 @@ function StepCard({
           <span className="step-ph-num">{step.index}</span>
         </span>
 
-        {playable && (
+        {vision ? (
+          <VisionReel beat={beat} live={active} />
+        ) : playable && (
           <video
             ref={videoRef}
             className="absolute inset-0 h-full w-full object-cover motion-reduce:hidden"
