@@ -48,6 +48,10 @@ const SPECS: Spec[] = [
   /* the ecosystem: two glints either side of the logos */
   { kind: "glint", anchor: ".vision-sections > section:first-child", at: 0.3, x: "7%", w: "48px", depth: 0.3 },
   { kind: "glint", anchor: ".vision-sections > section:first-child", at: 0.75, x: "93%", w: "34px", depth: 0.45 },
+  /* and the way down into the mechanism: a small moon in the sky the beam
+     crosses (Descent.tsx), far enough off to drift against it */
+  { kind: "moon", anchor: ".vision-sections > section:first-child", at: 1, x: "9%", w: "clamp(30px, 3.4vw, 54px)", depth: 0.6 },
+  { kind: "glint", anchor: "#split", at: 0, x: "78%", w: "26px", depth: 0.7, className: "vb-wide" },
 
   /* the mechanism: a world off the left edge, lit from the right */
   { kind: "orb", anchor: "#split", at: 0.42, x: "-24vw", w: "68vw", depth: 0.32, light: 0 },

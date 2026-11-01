@@ -3,6 +3,7 @@
 import SiteNav from "@/components/SiteNav";
 import VisionHero from "./VisionHero";
 import Backdrop from "./Backdrop";
+import Descent from "./Descent";
 import "./vision.css";
 
 /**
@@ -20,6 +21,7 @@ export default function DevconLanding({ children }: { children: React.ReactNode 
         <VisionHero />
         <div className="vision-body">
           <Backdrop />
+          <Descent />
           <div className="vision-sections">{children}</div>
         </div>
       </main>
