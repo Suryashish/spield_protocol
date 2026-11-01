@@ -6,6 +6,8 @@ import { ArrowRight } from "@/components/icons";
 import BrandMark from "@/components/BrandMark";
 import { NETWORK } from "@/lib/series";
 import { SITE } from "@/lib/seo/site";
+import { useEdition } from "@/components/edition/Edition";
+import { StoneFilter } from "@/components/devcon/StoneTitle";
 
 /**
  * The closing plate: the directory, then SPIELD cut into the floor at
@@ -73,6 +75,10 @@ const COLUMNS: Column[] = [
 ];
 
 export default function SiteFooter() {
+  /* One footer for every page. On the new vision the monument is cut in
+     the same stone as the hero headline; everything else is unchanged. */
+  const stone = useEdition().edition === "devcon";
+
   /* Two triggers, not one. The footer is over a thousand pixels tall, so
      a single observer on it would fire the whole cascade the moment its
      top edge appeared — and the monument would be long settled before it
@@ -186,8 +192,29 @@ export default function SiteFooter() {
             {/* the wordmark cut into the floor — an ornament, and it was
                 an aria-hidden <h2>, which is a heading that exists in the
                 outline for machines and nowhere for people */}
-            <div className="footer-mark" style={d(0)} aria-hidden="true">
-              Spield
+            <div className={`footer-mark${stone ? " footer-mark-stone" : ""}`} style={d(0)} aria-hidden="true">
+              {stone ? (
+                /* headroom above the ascenders: the fade below is a mask,
+                   and a mask clips to the box, so the stone's key and
+                   bloom have to fit inside it */
+                <svg viewBox="0 -40 860 300">
+                  <defs>
+                    <StoneFilter id="footer-stone" fat={3} key1={3.5} key2={5} bloom={16} grain={0.05} />
+                  </defs>
+                  <text
+                    x="430"
+                    y="196"
+                    textAnchor="middle"
+                    fill="#fff"
+                    filter="url(#footer-stone)"
+                    style={{ fontFamily: "var(--ff-display)", fontWeight: 700, fontSize: 262, letterSpacing: "-0.035em" }}
+                  >
+                    Spield
+                  </text>
+                </svg>
+              ) : (
+                "Spield"
+              )}
             </div>
           </div>
         </div>
