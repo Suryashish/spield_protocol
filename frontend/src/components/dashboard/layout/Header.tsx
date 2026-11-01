@@ -9,17 +9,17 @@ import { SITE_ORIGIN } from '@/lib/site';
 
 import BrandMark from './BrandMark';
 import ThemeToggle from './ThemeToggle';
-import SeriesHeaderControl from './SeriesHeaderControl';
+import SourceSeriesControl from './SourceSeriesControl';
 
 /**
  * Restart tutorial / App guide button in the top bar.
  */
-const TutorialHeaderButton = () => {
+const TutorialHeaderButton = ({ onClick }: { onClick?: () => void }) => {
   const { restartTutorial } = useTutorial();
   return (
     <button
       type="button"
-      onClick={restartTutorial}
+      onClick={onClick ?? restartTutorial}
       title="Restart App Tutorial & Walkthrough"
       aria-label="Restart App Tutorial"
       className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[13px] font-medium text-foreground shadow-float-sm transition-all duration-200 ease-vault hover:-translate-y-px hover:border-brand/40 hover:bg-brand/5 hover:text-brand-text active:scale-95"
@@ -163,11 +163,12 @@ const WalletMenu = () => {
 type HeaderProps = {
   /** Current section label, shown in the breadcrumb (e.g. "Positions"). */
   section?: string;
+  onGuide?: () => void;
 };
 
-const Header = ({ section = 'Overview' }: HeaderProps) => {
+const Header = ({ section = 'Overview', onGuide }: HeaderProps) => {
   return (
-    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-canvas/85 px-4 backdrop-blur-xl lg:h-16 lg:px-6">
+    <header className="sticky top-0 z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between py-2 gap-3 border-b border-border bg-canvas/85 px-4 backdrop-blur-xl lg:min-h-16 lg:px-6">
       {/* The trail is set in the app's micro-caption — mono, tracked, quiet —
           with only the leaf in ink. It says where you are without competing
           with the page heading two lines below it. */}
@@ -191,9 +192,9 @@ const Header = ({ section = 'Overview' }: HeaderProps) => {
         </span>
       </nav>
 
-      <div className="flex items-center gap-2">
-        <TutorialHeaderButton />
-        <SeriesHeaderControl />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <SourceSeriesControl />
+        <span className="hidden md:inline-flex"><TutorialHeaderButton onClick={onGuide} /></span>
         <ThemeToggle />
         <WalletMenu />
       </div>
