@@ -824,7 +824,7 @@ export function UstryMarkets({ model }: Props) {
         <div className="lg:col-span-4" data-tour="markets-panel">
           <UstryConversion
             busyParent={model.busy}
-            nav={model.data?.latest.price ?? null}
+            nav={model.data?.latest ?? null}
             onConfirmed={model.onConverted}
           />
         </div>

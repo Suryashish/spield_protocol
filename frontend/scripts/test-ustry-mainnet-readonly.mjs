@@ -109,6 +109,7 @@ try {
   const age = Math.floor(Date.now() / 1000) - Number(last.timestamp);
   assert.ok(age >= -60 && age <= MAX_NAV_AGE, `NAV age ${age}s within ${MAX_NAV_AGE}s`);
   const nav = last.price;
+  const navObs = { price: last.price, timestamp: last.timestamp };
   log(`NAV $${app.units(nav, 8)} / USTRY, ${Math.round(age / 60)} min old, ${history.length} records`);
   const issuerNav = await (await fetch('https://api.etherfuse.com/lookup/tokens/cost/ustry')).json();
   const drift = Math.abs(Number(issuerNav.token_cost_in_usd) * 1e8 - Number(nav)) / Number(nav) * 1e4;
@@ -140,10 +141,14 @@ try {
     ['sell 1 USTRY', ustry, usdc, 10_000_000n],
     ['sell 900 USTRY', ustry, usdc, 9_000_000_000n],
   ]) {
-    const q = await app.conversionQuote('GCXYXZHRDYGY56JTAQX4EKURGGJLIW2RSIMFADVS5BDK3AT6GZWPLUFY', series.id, from, to, amount, nav);
+    const q = await app.conversionQuote('GCXYXZHRDYGY56JTAQX4EKURGGJLIW2RSIMFADVS5BDK3AT6GZWPLUFY', series.id, from, to, amount, navObs);
     const price = from.code === 'USDC' ? Number(amount) / Number(q.output) : Number(q.output) / Number(amount);
     const bps = ((price * 1e8 - Number(nav)) / Number(nav)) * 1e4;
-    assert.ok(q.output > 0n && q.minimum === (q.output * 9950n) / 10000n);
+    const slip = (q.output * 9950n) / 10000n;
+    const floor = app.navFloor(from, amount, nav);
+    assert.ok(q.output > 0n && q.minimum === (floor > slip ? (floor < q.output ? floor : q.output) : slip));
+    const worst = from.code === 'USDC' ? Number(amount) / Number(q.minimum) : Number(q.minimum) / Number(amount);
+    assert.ok(Math.abs(worst * 1e8 - Number(nav)) / Number(nav) * 1e4 <= 50.01, 'worst accepted fill within 50 bps of NAV');
     assert.ok(q.path.every((p) => p.code === 'USDC' && p.issuer === USDC_ISSUER));
     assert.ok(price < 2, 'never fills against the stale ~106.7 ask');
     quotes[label] = q;
@@ -162,7 +167,7 @@ try {
   });
   assert.ok(holder, 'found a public account holding USDC with USTRY trustline room');
   const wallet = holder.account_id;
-  const buy = await app.conversionQuote(wallet, series.id, usdc, ustry, 10_000_000n, nav);
+  const buy = await app.conversionQuote(wallet, series.id, usdc, ustry, 10_000_000n, navObs);
   await assert.rejects(app.executeConversion(wallet, buy), /READ-ONLY: transaction recorded/);
   const swap = captured.at(-1);
   assert.equal(swap.opts.networkPassphrase, Networks.PUBLIC);
@@ -214,13 +219,13 @@ try {
 
   console.log('7. Wrong-network and spoofed assets are refused');
   await assert.rejects(
-    app.conversionQuote(wallet, series.id, new Asset('USDC', 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'), ustry, 10_000_000n, nav),
+    app.conversionQuote(wallet, series.id, new Asset('USDC', 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'), ustry, 10_000_000n, navObs),
     /supported asset pair/,
   );
   const spoof = holders.records.length && (await horizon.assets().forCode('USTRY').limit(20).call()).records.find((r) => r.asset_issuer !== USTRY_ISSUER);
   if (spoof)
     await assert.rejects(
-      app.conversionQuote(wallet, series.id, usdc, new Asset('USTRY', spoof.asset_issuer), 10_000_000n, nav),
+      app.conversionQuote(wallet, series.id, usdc, new Asset('USTRY', spoof.asset_issuer), 10_000_000n, navObs),
       /supported asset pair/,
     );
   log('Circle testnet USDC and a spoof USTRY issuer are rejected before any quote');

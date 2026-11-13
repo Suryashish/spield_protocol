@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, Loader2, Package, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import {
   conversionQuote,
   executeConversion,
   missingTrustlines,
+  NavUnavailableError,
   SLIPPAGE_LABEL,
   swapAsset,
   USTRY_ISSUER,
@@ -51,16 +52,27 @@ export default function UstryReceiptWrapper({
   const [busy, setBusy] = useState(false);
   const [quoting, setQuoting] = useState(false);
   const [phase, setPhase] = useState('');
+  // The last quote failed only because the NAV is stale or missing.
+  const [navBlocked, setNavBlocked] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const generation = useRef(0);
   const usdc = swapAsset('USDC', issuer);
   const ustry = swapAsset('USTRY', USTRY_ISSUER);
   const entered = amountOf(amount);
   const factor = m.data?.state.factor ?? 0n;
-  // Every quote is checked against this NAV before it can be shown or executed.
-  const nav = m.data?.latest.price ?? 0n;
+  // Every quote is checked against this NAV observation (freshness and price) before it can be
+  // shown or executed.
+  const navPrice = m.data?.latest.price;
+  const navTime = m.data?.latest.timestamp;
+  const nav = useMemo(
+    () => (navPrice !== undefined && navTime !== undefined ? { price: navPrice, timestamp: navTime } : null),
+    [navPrice, navTime],
+  );
   const expectedPayout =
     product === 'ptyt' && factor > 0n ? (entered * factor) / FACTOR_SCALE : entered;
+  // v2 exits never read the oracle. When only the USDC leg is blocked by a stale NAV, the exit
+  // still runs and pays out in USTRY instead of waiting on the feed.
+  const inKindExit = mode === 'unwrap' && navBlocked && m.data?.exitsNeedNav === false;
   const quoteInput = mode === 'wrap' ? entered : expectedPayout;
   const estimatedFace =
     quote && factor > 0n ? (quote.output * FACTOR_SCALE) / factor : 0n;
@@ -144,11 +156,13 @@ export default function UstryReceiptWrapper({
         if (request === generation.current) {
           setQuote(result);
           setError('');
+          setNavBlocked(false);
         }
       } catch (cause) {
         if (request === generation.current) {
           setQuote(null);
           setError(cause instanceof Error ? cause.message : 'Could not get a quote.');
+          setNavBlocked(cause instanceof NavUnavailableError);
         }
       } finally {
         if (request === generation.current) setQuoting(false);
@@ -206,11 +220,12 @@ export default function UstryReceiptWrapper({
   async function submit() {
     if (
       !m.address ||
-      !quote ||
-      quote.wallet !== m.address ||
-      quote.seriesId !== m.activeSeries.id ||
-      quote.amount !== quoteInput ||
-      expired ||
+      (!inKindExit &&
+        (!quote ||
+          quote.wallet !== m.address ||
+          quote.seriesId !== m.activeSeries.id ||
+          quote.amount !== quoteInput ||
+          expired)) ||
       busy ||
       quoting ||
       overBalance ||
@@ -224,6 +239,7 @@ export default function UstryReceiptWrapper({
     try {
       await ensureTrustlines();
       if (mode === 'wrap') {
+        if (!quote) return;
         if (m.entryBlocked) throw new Error('USTRY deposits are currently unavailable.');
         const before = await conversionBalance(address, ustry);
         // A new quote accounts for time spent adding trustlines and signing in the wallet.
@@ -289,13 +305,22 @@ export default function UstryReceiptWrapper({
         }
         if (received <= 0n)
           throw new Error('The withdrawal succeeded, but USTRY is not visible in your wallet yet. It remains yours; use Markets after balances refresh.');
-        const fresh = await conversionQuote(address, m.activeSeries.id, ustry, usdc, received, nav);
-        if (fresh.output < quote.minimum)
-          throw new Error('The withdrawal succeeded, but the new USDC quote is below your reviewed minimum. Your USTRY remains in your wallet; review a new rate on Markets.');
-        await convert({
-          ...fresh,
-          minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum,
-        });
+        if (!quote) {
+          // In-kind exit: the NAV feed is stale, so the payout stays in USTRY.
+          push({
+            kind: 'success',
+            title: `${units(received)} USTRY returned to your wallet`,
+            message: 'Convert it to USDC on Markets once the NAV feed updates.',
+          });
+        } else {
+          const fresh = await conversionQuote(address, m.activeSeries.id, ustry, usdc, received, nav);
+          if (fresh.output < quote.minimum)
+            throw new Error('The withdrawal succeeded, but the new USDC quote is below your reviewed minimum. Your USTRY remains in your wallet; review a new rate on Markets.');
+          await convert({
+            ...fresh,
+            minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum,
+          });
+        }
       }
       setAmount('');
       setQuote(null);
@@ -430,9 +455,15 @@ export default function UstryReceiptWrapper({
         ) : (
           <AmountField
             label="You receive"
-            token={mode === 'wrap' ? 'sUSTRY' : 'USDC'}
-            value={quote && !expired ? units(quote.output) : ''}
-            hint={quoting ? 'Updating live quote…' : 'Live exchange quote; output can change until confirmed'}
+            token={mode === 'wrap' ? 'sUSTRY' : inKindExit ? 'USTRY' : 'USDC'}
+            value={inKindExit ? units(expectedPayout) : quote && !expired ? units(quote.output) : ''}
+            hint={
+              inKindExit
+                ? 'Paid in USTRY while the NAV feed is stale'
+                : quoting
+                  ? 'Updating live quote…'
+                  : 'Live exchange quote; output can change until confirmed'
+            }
             hintTone="brand"
             loading={quoting}
           />
@@ -467,11 +498,11 @@ export default function UstryReceiptWrapper({
         ) : (
           <Button
             className={buttonClass}
-            disabled={disabled || entered <= 0n || !quote || quote.wallet !== m.address || quote.seriesId !== m.activeSeries.id || quote.amount !== quoteInput || expired || overBalance || capExceeded || faceTooSmall || m.frozen || (mode === 'wrap' && m.entryBlocked) || (product === 'ptyt' && (factor <= 0n || (mode === 'unwrap' && m.unsafe)))}
+            disabled={disabled || entered <= 0n || (!inKindExit && (!quote || quote.wallet !== m.address || quote.seriesId !== m.activeSeries.id || quote.amount !== quoteInput || expired)) || overBalance || capExceeded || faceTooSmall || m.frozen || (mode === 'wrap' && m.entryBlocked) || (product === 'ptyt' && (factor <= 0n || (mode === 'unwrap' && m.unsafe)))}
             onClick={() => void submit()}
           >
             {(busy || quoting) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {busy ? phase : quoting ? 'Updating quote…' : !m.onCorrectNetwork ? 'Switch wallet network' : m.frozen ? 'Frozen: custody shortfall' : mode === 'wrap' && m.entryBlocked ? 'Deposits unavailable' : product === 'ptyt' && mode === 'unwrap' && m.unsafe ? 'Waiting for valid NAV' : !quote || expired ? 'Waiting for live quote' : product === 'ptyt' ? mode === 'wrap' ? 'Deposit USDC' : m.matured ? 'Redeem to USDC' : 'Combine to USDC' : mode === 'wrap' ? 'Wrap USDC' : 'Unwrap to USDC'}
+            {busy ? phase : quoting ? 'Updating quote…' : !m.onCorrectNetwork ? 'Switch wallet network' : m.frozen ? 'Frozen: custody shortfall' : mode === 'wrap' && m.entryBlocked ? 'Deposits unavailable' : product === 'ptyt' && mode === 'unwrap' && m.unsafe ? 'Waiting for valid NAV' : inKindExit ? product === 'ptyt' ? m.matured ? 'Redeem to USTRY' : 'Combine to USTRY' : 'Unwrap to USTRY' : !quote || expired ? 'Waiting for live quote' : product === 'ptyt' ? mode === 'wrap' ? 'Deposit USDC' : m.matured ? 'Redeem to USDC' : 'Combine to USDC' : mode === 'wrap' ? 'Wrap USDC' : 'Unwrap to USDC'}
           </Button>
         )}
         <p className="text-xs leading-relaxed text-muted-foreground">

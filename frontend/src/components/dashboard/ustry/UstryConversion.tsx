@@ -19,15 +19,16 @@ import {
   USTRY_ISSUER,
   type ConversionQuote,
 } from '@/lib/ustry-conversion';
-import { quantity, units } from '@/lib/ustry';
+import { quantity, units, type Observation } from '@/lib/ustry';
 export default function UstryConversion({
   busyParent,
   nav,
   onConfirmed,
 }: {
   busyParent: boolean;
-  /** Latest USTRY NAV at 8 decimals; quotes priced too far from it are refused. */
-  nav: bigint | null;
+  /** Latest USTRY NAV observation (8-decimal price, unix seconds). Quotes are refused when it
+   *  is stale or when the route prices USTRY too far from it. */
+  nav: Observation | null;
   onConfirmed: (hash: string) => Promise<void>;
 }) {
   const { activeSeries } = useSeries();
@@ -76,7 +77,7 @@ export default function UstryConversion({
         source,
         destination,
         quantity(amount),
-        nav ?? 0n,
+        nav,
       );
       if (mounted.current && id === generation.current) setQuote(q);
     } catch (e) {

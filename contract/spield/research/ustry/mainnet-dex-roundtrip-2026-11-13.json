@@ -1,0 +1,132 @@
+{
+  "network": "Stellar mainnet",
+  "client": "frontend USTRY conversion (VITE_NETWORK=mainnet), Node signer",
+  "steps": [
+    {
+      "label": "1. XLM -> 1 USDC",
+      "hash": "d7feddd132e12245406d8285e999e06ed50a6e87eff686af30eca27d048c0c70",
+      "explorer": "https://stellar.expert/explorer/public/tx/d7feddd132e12245406d8285e999e06ed50a6e87eff686af30eca27d048c0c70",
+      "xlm": [
+        47.3691583,
+        40.5195048
+      ],
+      "usdc": [
+        "0.0000000",
+        "1.0000000"
+      ],
+      "ustry": [
+        null,
+        null
+      ],
+      "quotedXlm": "6.8504741"
+    },
+    {
+      "label": "2. USTRY trustline (app)",
+      "hash": "d6e6be3ae76ff998bc2be6b6dd232c27666197d4c191ffe67be1018db1e81d55",
+      "explorer": "https://stellar.expert/explorer/public/tx/d6e6be3ae76ff998bc2be6b6dd232c27666197d4c191ffe67be1018db1e81d55",
+      "xlm": [
+        40.5195048,
+        40.5194948
+      ],
+      "usdc": [
+        "1.0000000",
+        "1.0000000"
+      ],
+      "ustry": [
+        null,
+        "0.0000000"
+      ]
+    },
+    {
+      "label": "3. 1 USDC -> USTRY (app)",
+      "hash": "def11ab2d1a7f22a2412502c47c2f924786d9d5a25219ee3d5a8ffa9bfeb32a3",
+      "explorer": "https://stellar.expert/explorer/public/tx/def11ab2d1a7f22a2412502c47c2f924786d9d5a25219ee3d5a8ffa9bfeb32a3",
+      "xlm": [
+        40.5194948,
+        40.5194848
+      ],
+      "usdc": [
+        "1.0000000",
+        "0.0000000"
+      ],
+      "ustry": [
+        "0.0000000",
+        "0.9255317"
+      ],
+      "nav": "1.080159",
+      "navTime": "2026-11-12T22:43:10.000Z",
+      "quoted": "0.9255309",
+      "minimum": "0.9211838",
+      "priceVsNavBps": 2.786821017763952
+    },
+    {
+      "label": "4. USTRY -> USDC (app)",
+      "hash": "568ba47b7e6a46e2e08786357b833eda6912cfdbf1cab5b2c07dadab8084c309",
+      "explorer": "https://stellar.expert/explorer/public/tx/568ba47b7e6a46e2e08786357b833eda6912cfdbf1cab5b2c07dadab8084c309",
+      "xlm": [
+        40.5194848,
+        40.5194748
+      ],
+      "usdc": [
+        "0.0000000",
+        "0.9995114"
+      ],
+      "ustry": [
+        "0.9255317",
+        "0.0000000"
+      ],
+      "quoted": "0.9995112",
+      "minimum": "0.9947228",
+      "priceVsNavBps": -2.1005406229845924
+    },
+    {
+      "label": "5. USDC -> XLM",
+      "hash": "e727e49c72f460e7238ce11c320c8d86322a1e98b11d733bd1109e8e36f41f85",
+      "explorer": "https://stellar.expert/explorer/public/tx/e727e49c72f460e7238ce11c320c8d86322a1e98b11d733bd1109e8e36f41f85",
+      "xlm": [
+        40.5194748,
+        47.3642359
+      ],
+      "usdc": [
+        "0.9995114",
+        "0.0000000"
+      ],
+      "ustry": [
+        "0.0000000",
+        "0.0000000"
+      ],
+      "quotedXlm": "6.8447711"
+    },
+    {
+      "label": "6. Remove USTRY trustline",
+      "hash": "1cb6bb9b5862e274febe17f5f6c690d435de927095b6e069baf47ee417782e2e",
+      "explorer": "https://stellar.expert/explorer/public/tx/1cb6bb9b5862e274febe17f5f6c690d435de927095b6e069baf47ee417782e2e",
+      "xlm": [
+        47.3642359,
+        47.3642259
+      ],
+      "usdc": [
+        "0.0000000",
+        "0.0000000"
+      ],
+      "ustry": [
+        "0.0000000",
+        null
+      ]
+    }
+  ],
+  "wallet": "GBUPDAQJPIYQWTJGVPYSBAK5BOHC3DP7ED3AKDAEZ7FJD7NOX56Z7YDF",
+  "start": {
+    "time": "2026-11-13T08:36:15.663Z",
+    "xlm": 47.3691583,
+    "usdc": "0.0000000",
+    "ustry": null
+  },
+  "end": {
+    "time": "2026-11-13T08:37:20.023Z",
+    "xlm": 47.3642259,
+    "usdc": "0.0000000",
+    "ustry": null
+  },
+  "netXlmCost": 0.00493240000000128
+}

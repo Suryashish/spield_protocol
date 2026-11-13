@@ -15,7 +15,7 @@ import {
   type NetworkKey,
 } from './config';
 import { signWithWallet } from './stellar';
-import { quantity, units } from './ustry';
+import { quantity, units, type Observation } from './ustry';
 
 /**
  * Everything the USDC <-> USTRY conversion needs per network. The swap itself is a plain Stellar
@@ -147,16 +147,55 @@ export function assertNavBound(source: Asset, amount: bigint, output: bigint, na
     );
   }
 }
+/** Future skew tolerated on a NAV timestamp, the same allowance the series contract uses. */
+const NAV_FUTURE_SKEW_SECS = 60;
+
+/** The NAV is missing, stale or future-dated. Exits can still pay out in USTRY; only the USDC
+ *  conversion has to wait for the feed. */
+export class NavUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NavUnavailableError';
+  }
+}
+
+/** Throws unless the NAV is positive, not future-dated and no older than `maxAge` seconds.
+ *  A stale NAV is not a safe yardstick for a live quote: the feed may have stopped while the
+ *  issuer's NAV, and the market with it, moved on. */
+export function assertNavFresh(nav: Observation | null, maxAge: number, nowSecs = Date.now() / 1000) {
+  if (!nav || nav.price <= 0n)
+    throw new NavUnavailableError('USTRY NAV is unavailable, so this quote cannot be checked.');
+  const at = Number(nav.timestamp);
+  if (at > nowSecs + NAV_FUTURE_SKEW_SECS)
+    throw new NavUnavailableError('USTRY NAV is timestamped in the future, so this quote cannot be checked.');
+  const age = nowSecs - at;
+  if (age > maxAge)
+    throw new NavUnavailableError(
+      `USTRY NAV is ${(age / 3600).toFixed(1)}h old (limit ${(maxAge / 3600).toFixed(0)}h). Conversion resumes when the NAV feed updates.`,
+    );
+}
+
+/** Smallest output that still prices USTRY within the NAV bound, rounded up. Used as a floor
+ *  for the on-chain minimum, so a fill can never land outside the bound even after slippage. */
+export function navFloor(source: Asset, amount: bigint, nav: bigint): bigint {
+  const ceil = (n: bigint, d: bigint) => (n + d - 1n) / d;
+  return source.code === 'USDC'
+    ? ceil(amount * 100_000_000n * 10_000n, nav * (10_000n + MAX_NAV_DEVIATION_BPS))
+    : ceil(amount * nav * (10_000n - MAX_NAV_DEVIATION_BPS), 100_000_000n * 10_000n);
+}
+
 export async function conversionQuote(
   wallet: string,
   seriesId: string,
   source: Asset,
   destination: Asset,
   amount: bigint,
-  nav: bigint,
+  navObservation: Observation | null,
 ): Promise<ConversionQuote> {
   networkGuard();
   seriesAssetGuard(seriesId);
+  assertNavFresh(navObservation, getSeriesById(seriesId)!.ustry!.maxAge);
+  const nav = navObservation!.price;
   const revision = getActiveSeriesRevision();
   if (
     !allowed(source) ||
@@ -185,7 +224,13 @@ export async function conversionQuote(
     );
   const output = quantity(best.destination_amount);
   assertNavBound(source, amount, output, nav);
-  const minimum = (output * CONVERSION.minOutBps) / 10000n;
+  // The minimum is the tighter of the slippage limit and the NAV bound, so the worst fill the
+  // chain can accept is at most MAX_NAV_DEVIATION_BPS from NAV, not that plus the slippage.
+  // At the exact edge of the bound, rounding can put the floor one unit above the quote; the
+  // quote already passed the bound, so the minimum is then the quote itself.
+  const floor = navFloor(source, amount, nav);
+  const slippage = (output * CONVERSION.minOutBps) / 10000n;
+  const minimum = floor > slippage ? (floor < output ? floor : output) : slippage;
   if (minimum <= 0n) throw new Error('Quoted output is too small.');
   if (getActiveSeriesId() !== seriesId || getActiveSeriesRevision() !== revision)
     throw new Error('Series changed while quoting.');

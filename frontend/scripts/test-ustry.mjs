@@ -22,6 +22,7 @@ await writeFile(
   `export * from '../src/lib/config';export * from '../src/lib/ustry';export * from '../src/lib/ustry-conversion';export {server,writeContract} from '../src/lib/soroban';`,
 );
 try {
+  const obs = (price, ageSecs = 0) => ({ price, timestamp: BigInt(Math.floor(Date.now() / 1000) - ageSecs) });
   for (const network of ['testnet', 'mainnet']) {
     const out = join(temporary, network);
     await build({
@@ -93,7 +94,7 @@ try {
       assert.equal(app.getActiveSeriesId(), mainnetSeries.id);
       const usdcM = app.swapAsset('USDC', MAINNET_USDC);
       const ustryM = app.swapAsset('USTRY', MAINNET_USTRY);
-      const nav = 108000000n; // $1.08
+      const nav = obs(108000000n); // $1.08, observed now
       let route = { destination_amount: '925.0000000', path: [] };
       Horizon.Server.prototype.strictSendPaths = (src, amount, dests) => ({
         call: async () => ({
@@ -109,7 +110,26 @@ try {
       // 1000 USDC -> 925 USTRY = $1.0811/USTRY, +10 bps over NAV: accepted, 0.5% minimum.
       const q = await app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav);
       assert.equal(q.output, 9250000000n);
-      assert.equal(q.minimum, 9203750000n);
+      // The on-chain minimum is the NAV bound (921.3193293 USTRY = $1.0854), tighter than the
+      // 0.5% slippage minimum (920.375), so no fill can land more than 50 bps from NAV.
+      assert.equal(app.navFloor(usdcM, 10000000000n, 108000000n), 9213193293n);
+      assert.equal(q.minimum, 9213193293n);
+      // Selling: 1000 USTRY at NAV $1.08 must return at least $1074.60.
+      assert.equal(app.navFloor(ustryM, 10000000000n, 108000000n), 10746000000n);
+      // NAV freshness: a 13h+ old or future-dated NAV refuses to quote, with a typed error the
+      // exit panel uses to fall back to an in-kind USTRY payout.
+      for (const [stale, pattern] of [
+        [obs(108000000n, 46801), /h old \(limit 13h\)/],
+        [obs(108000000n, -120), /in the future/],
+        [null, /NAV is unavailable/],
+      ]) {
+        const failure = await app
+          .conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, stale)
+          .catch((e) => e);
+        assert.match(failure.message, pattern);
+        assert.ok(failure instanceof app.NavUnavailableError);
+      }
+      await app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, obs(108000000n, 46700));
       // 1000 USDC -> 920 USTRY = $1.0870/USTRY, +65 bps: refused on mainnet (testnet allows 200).
       route = { destination_amount: '920.0000000', path: [] };
       await assert.rejects(
@@ -240,13 +260,18 @@ try {
         ],
       }),
     });
-    const quote = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, 110000000n);
+    const quote = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n));
+    // Testnet: the 1% slippage minimum is tighter than the 2% NAV floor here, so it wins.
     assert.equal(quote.minimum, 14850000n);
+    await assert.rejects(
+      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n, 46801)),
+      /h old/,
+    );
     assert.equal(quote.path[0].issuer, app.CIRCLE_ISSUER);
     app.setActiveSeriesId('testnet-series-2');
     app.setActiveSeriesId(ustry.id);
     await assert.rejects(app.executeConversion(wallet, quote), /expired or selection changed/);
-    const fresh = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, 110000000n);
+    const fresh = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n));
     fresh.expires = Date.now() - 1;
     await assert.rejects(app.executeConversion(wallet, fresh), /expired/);
     // NAV guard: buying USTRY below NAV is fine; paying >2% over NAV, or selling >2% under it, is not.
@@ -256,12 +281,12 @@ try {
     assert.throws(() => app.assertNavBound(destination, 10000000n, 4640000n, 110000000n), /below the/);
     assert.throws(() => app.assertNavBound(source, 10000000n, 9000000n, 0n), /NAV is unavailable/);
     await assert.rejects(
-      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, 0n),
+      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(0n)),
       /NAV is unavailable/,
     );
     Horizon.Server.prototype.strictSendPaths = () => ({ call: async () => ({ records: [] }) });
     await assert.rejects(
-      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, 110000000n),
+      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n)),
       /No executable/,
     );
     await assert.rejects(app.writeUstry(ustry, wallet, 'unknown'), /Unsupported/);
