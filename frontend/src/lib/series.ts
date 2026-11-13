@@ -79,10 +79,40 @@ export type SeriesConfig = {
   contracts?: SrContractSet;
 };
 
+type UstryV2Deployment = UstryContractSet & { network: NetworkKey; label: string };
+const shortDate = (expiry: number) =>
+  new Date(expiry * 1000).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+
+/**
+ * Mainnet USTRY series, registered from whatever `deploy_ustry_v2.mjs --network mainnet` wrote
+ * (`ustry-v2-mainnet-<label>.json`). None exists until the mainnet deploy runs, so this is empty
+ * today and a mainnet build shows only Blend series. Newest expiry first.
+ */
+const MAINNET_USTRY_SERIES: SeriesConfig[] = Object.values(
+  import.meta.glob<UstryV2Deployment>('./ustry-v2-mainnet-*.json', { eager: true, import: 'default' }),
+)
+  .filter((d) => d.network === 'mainnet')
+  .sort((a, b) => b.expiry - a.expiry)
+  .map((d) => ({
+    source: 'ustry',
+    id: `mainnet-ustry-${d.label.replace(/^series-/, '')}`,
+    name: `USTRY ${d.label.replace(/^series-/, 'Series ')}`,
+    durationLabel: '30 Days',
+    network: 'mainnet',
+    expiry: d.expiry,
+    maturityDate: shortDate(d.expiry),
+    fixedAprPct: 0,
+    ptCode: 'PT-USTRY',
+    description:
+      'Tokenized Treasury series on Etherfuse USTRY, priced by the RedStone SEP-40 NAV feed. Only new deposits need a fresh NAV; exits and maturity never wait on the oracle. USD face is not a principal guarantee.',
+    ustry: { ...d, version: 2, network: 'mainnet' },
+  }));
+
 /**
  * All known series across Mainnet and Testnet.
  */
 export const ALL_SERIES: SeriesConfig[] = [
+  ...MAINNET_USTRY_SERIES,
   {
     source: 'ustry', id: 'testnet-ustry-2', name: 'USTRY Series 2', durationLabel: '30 Days', network: 'testnet',
     expiry: ustrySeries2.expiry,

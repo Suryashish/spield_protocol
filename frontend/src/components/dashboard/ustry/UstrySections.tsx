@@ -44,6 +44,7 @@ import StatTile from '../sections/StatTile';
 import { cn } from '@/lib/utils';
 import { explorerContract, explorerTx } from '@/lib/config';
 import { FACTOR_SCALE, quantity, units } from '@/lib/ustry';
+import { CONVERSION } from '@/lib/ustry-conversion';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import UstryConversion from './UstryConversion';
 import UstryReceiptWrapper from './UstryReceiptWrapper';
@@ -80,14 +81,20 @@ export function UstryStats({
   const days = Math.max(0, Math.ceil((activeSeries.expiry - m.clock / 1000) / 86400));
   const shown = (value?: bigint) => (address && data && value !== undefined ? units(value) : '—');
   const walletBalances = m.usdcBalances.address === address ? m.usdcBalances : null;
-  const usdcValue = address && walletBalances?.gatal !== null && walletBalances?.gatal !== undefined
-    ? units(walletBalances.gatal)
+  const usdcValue = address && walletBalances?.primary !== null && walletBalances?.primary !== undefined
+    ? units(walletBalances.primary)
     : '—';
+  const multiUsdc = CONVERSION.usdc.length > 1;
   const usdcSub = !address
     ? 'Connect your wallet'
-    : walletBalances?.circle !== null && walletBalances?.circle !== undefined
-      ? `GATAL test USDC · Circle: ${units(walletBalances.circle)} USDC`
-      : 'GATAL test USDC · Circle balance unavailable';
+    : !multiUsdc
+      ? CONVERSION.usdc[0].label
+      : walletBalances?.secondary !== null && walletBalances?.secondary !== undefined
+        ? `GATAL test USDC · Circle: ${units(walletBalances.secondary)} USDC`
+        : 'GATAL test USDC · Circle balance unavailable';
+  const usdcInfo = multiUsdc
+    ? 'GATAL and Circle test USDC are different Stellar assets. The main figure shows GATAL; the note shows Circle.'
+    : 'Circle USDC in your wallet, the asset USTRY conversion pays and receives.';
   if (kind === 'liquidity')
     return (
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -96,8 +103,8 @@ export function UstryStats({
           value={usdcValue}
           sub={usdcSub}
           icon={Wallet2}
-          loading={loading && !!address && walletBalances?.gatal == null}
-          info="GATAL and Circle test USDC are different Stellar assets. The main figure shows GATAL; the note shows Circle."
+          loading={loading && !!address && walletBalances?.primary == null}
+          info={usdcInfo}
         />
         <StatTile
           label="Pool Liquidity"
@@ -127,8 +134,8 @@ export function UstryStats({
         sub={usdcSub}
         icon={Wallet2}
         tone={kind === 'deposit' ? 'default' : 'usdc'}
-        loading={loading && !!address && walletBalances?.gatal == null}
-        info="GATAL and Circle test USDC are different Stellar assets. The main figure shows GATAL; the note shows Circle."
+        loading={loading && !!address && walletBalances?.primary == null}
+        info={usdcInfo}
       />
       <StatTile
         label={kind === 'deposit' ? 'PT Held' : 'Principal Face'}
@@ -170,7 +177,9 @@ export function UstryNavChart({ model: m }: Props) {
         <div>
           <CardTitle>USTRY NAV</CardTitle>
           <CardDescription>
-            Issuer sandbox NAV per USTRY · recorded relay observations
+            {m.activeSeries.network === 'mainnet'
+              ? 'USTRY NAV per token · RedStone SEP-40 observations'
+              : 'Issuer sandbox NAV per USTRY · recorded relay observations'}
           </CardDescription>
         </div>
         <div className="flex items-stretch gap-3">
@@ -856,7 +865,7 @@ export function UstrySolvency({ model: m }: Props) {
     [
       Coins,
       'Cash exits depend on liquidity',
-      'USDC conversion uses executable exchange quotes. Fiat redemption is operated through Spield’s registered Etherfuse account.',
+      'USDC conversion uses executable Stellar DEX quotes, so it depends on order book liquidity. Spield does not redeem USTRY for fiat on your behalf.',
       'medium',
     ],
   ];

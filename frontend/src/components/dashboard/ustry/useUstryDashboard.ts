@@ -3,12 +3,7 @@ import { useSeries } from '@/context/SeriesContext';
 import { useWallet } from '@/context/WalletContext';
 import { useToast } from '@/context/ToastContext';
 import { addr, i128, writeContract } from '@/lib/soroban';
-import {
-  CIRCLE_ISSUER,
-  conversionBalance,
-  GATAL_ISSUER,
-  swapAsset,
-} from '@/lib/ustry-conversion';
+import { CONVERSION, conversionBalance, swapAsset } from '@/lib/ustry-conversion';
 import {
   readUstry,
   ustryContracts,
@@ -26,14 +21,16 @@ export function useUstryDashboard() {
   const { push, update } = useToast();
   const c = ustryContracts(activeSeries);
   const [data, setData] = useState<UstrySnapshot | null>(null);
+  // `primary` is the network's default USDC; `secondary` is the second testnet USDC asset, and
+  // stays null on mainnet where only Circle USDC is offered.
   const [usdcBalances, setUsdcBalances] = useState<{
     address: string | null;
-    gatal: bigint | null;
-    circle: bigint | null;
+    primary: bigint | null;
+    secondary: bigint | null;
   }>({
     address: null,
-    gatal: null,
-    circle: null,
+    primary: null,
+    secondary: null,
   });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,18 +70,17 @@ export function useUstryDashboard() {
   const refreshUsdc = useCallback(async () => {
     const id = ++balanceRequest.current;
     if (!address) {
-      setUsdcBalances({ address: null, gatal: null, circle: null });
+      setUsdcBalances({ address: null, primary: null, secondary: null });
       return;
     }
-    const [gatal, circle] = await Promise.allSettled([
-      conversionBalance(address, swapAsset('USDC', GATAL_ISSUER)),
-      conversionBalance(address, swapAsset('USDC', CIRCLE_ISSUER)),
-    ]);
+    const [primary, secondary] = await Promise.allSettled(
+      CONVERSION.usdc.slice(0, 2).map((u) => conversionBalance(address, swapAsset('USDC', u.issuer))),
+    );
     if (mounted.current && id === balanceRequest.current)
       setUsdcBalances({
         address,
-        gatal: gatal.status === 'fulfilled' ? gatal.value : null,
-        circle: circle.status === 'fulfilled' ? circle.value : null,
+        primary: primary?.status === 'fulfilled' ? primary.value : null,
+        secondary: secondary?.status === 'fulfilled' ? secondary.value : null,
       });
   }, [address]);
   const refresh = useCallback(async () => {

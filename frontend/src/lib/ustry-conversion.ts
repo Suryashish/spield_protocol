@@ -6,13 +6,89 @@ import {
   Operation,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
-import { getActiveSeriesId, getActiveSeriesRevision, NETWORK, NETWORK_KEY } from './config';
+import {
+  getActiveSeriesId,
+  getActiveSeriesRevision,
+  getSeriesById,
+  NETWORK,
+  NETWORK_KEY,
+  type NetworkKey,
+} from './config';
 import { signWithWallet } from './stellar';
 import { quantity, units } from './ustry';
-export const USTRY_ISSUER = 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4';
-export const CIRCLE_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
-export const GATAL_ISSUER = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56';
-const horizon = new Horizon.Server('https://horizon-testnet.stellar.org');
+
+/**
+ * Everything the USDC <-> USTRY conversion needs per network. The swap itself is a plain Stellar
+ * DEX path payment signed by the user's wallet, so neither network needs an Etherfuse account,
+ * API key or KYC; the profile only pins which assets and which price bounds are acceptable.
+ */
+export type ConversionProfile = {
+  network: NetworkKey;
+  passphrase: string;
+  horizonUrl: string;
+  /** Genuine USTRY issuer. Horizon lists many spoof issuers for the same code. */
+  ustryIssuer: string;
+  /** USDC assets the user may pay with or receive, first is the default. */
+  usdc: { issuer: string; label: string }[];
+  /** The only asset a route may pass through on its single intermediate hop. */
+  hopIssuer: string;
+  /** Worst acceptable route price against NAV, in basis points. */
+  maxNavDeviationBps: bigint;
+  /** Minimum output as a share of the quote, in basis points (9900 = 1% slippage). */
+  minOutBps: bigint;
+  /** Name of the network's fee asset in user-facing copy. */
+  feeAssetLabel: string;
+};
+
+export const CONVERSION_PROFILES: Record<NetworkKey, ConversionProfile> = {
+  testnet: {
+    network: 'testnet',
+    passphrase: Networks.TESTNET,
+    horizonUrl: 'https://horizon-testnet.stellar.org',
+    ustryIssuer: 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4',
+    usdc: [
+      {
+        issuer: 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56',
+        label: 'GATAL test USDC · Blend asset',
+      },
+      {
+        issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+        label: 'GBBD test USDC · Circle testnet',
+      },
+    ],
+    hopIssuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+    // Thin sandbox books: a wide bound, and the 1% slippage the app has always used.
+    maxNavDeviationBps: 200n,
+    minOutBps: 9900n,
+    feeAssetLabel: 'test XLM',
+  },
+  mainnet: {
+    network: 'mainnet',
+    passphrase: Networks.PUBLIC,
+    horizonUrl: 'https://horizon.stellar.org',
+    // Etherfuse's issuer (home domain etherfuse.com); its SAC is CBLV4ATS…OPNUR.
+    ustryIssuer: 'GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC',
+    usdc: [{ issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', label: 'USDC · Circle' }],
+    hopIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    // The mainnet USTRY/USDC book trades within a few bps of NAV (checked 2026-11-13: +2.4 bps
+    // at 1,000 USDC, +4.5 bps at 50,000). The bound still has to absorb the RedStone feed's
+    // 0.1% deviation trigger, and it keeps stale far-off-market asks (one sits at ~106.7 USDC)
+    // from ever filling.
+    maxNavDeviationBps: 50n,
+    minOutBps: 9950n,
+    feeAssetLabel: 'XLM',
+  },
+};
+
+/** The profile for the network this build targets. */
+export const CONVERSION: ConversionProfile = CONVERSION_PROFILES[NETWORK_KEY];
+export const USTRY_ISSUER = CONVERSION.ustryIssuer;
+/** Slippage limit shown to users, as a percentage string. */
+export const SLIPPAGE_LABEL = `${Number(10_000n - CONVERSION.minOutBps) / 100}%`;
+/** @deprecated testnet-only names, kept for existing tests and scripts. */
+export const CIRCLE_ISSUER = CONVERSION_PROFILES.testnet.usdc[1].issuer;
+export const GATAL_ISSUER = CONVERSION_PROFILES.testnet.usdc[0].issuer;
+const horizon = new Horizon.Server(NETWORK.horizonUrl);
 export const swapAsset = (code: 'USTRY' | 'USDC', issuer: string) => new Asset(code, issuer);
 export type ConversionQuote = {
   source: Asset;
@@ -26,19 +102,32 @@ export type ConversionQuote = {
   revision: number;
   wallet: string;
 };
-function testnet() {
-  if (NETWORK_KEY !== 'testnet' || NETWORK.passphrase !== Networks.TESTNET)
-    throw new Error('Sandbox conversion requires Stellar testnet.');
+/** Refuses to run when the build's passphrase is not the one this profile was written for, so a
+ *  misconfigured `VITE_NETWORK_PASSPHRASE` can never sign a testnet asset on mainnet or back. */
+function networkGuard() {
+  if (NETWORK.passphrase !== CONVERSION.passphrase)
+    throw new Error(`USTRY conversion is misconfigured for ${NETWORK.name}.`);
 }
 function allowed(a: Asset) {
   return (
-    (a.code === 'USTRY' && a.issuer === USTRY_ISSUER) ||
-    (a.code === 'USDC' && [CIRCLE_ISSUER, GATAL_ISSUER].includes(a.issuer ?? ''))
+    (a.code === 'USTRY' && a.issuer === CONVERSION.ustryIssuer) ||
+    (a.code === 'USDC' && CONVERSION.usdc.some((u) => u.issuer === a.issuer))
   );
+}
+/** The USTRY a conversion buys must be the exact token the series accepts as its asset. */
+function seriesAssetGuard(seriesId: string) {
+  const series = getSeriesById(seriesId);
+  const ustry = new Asset('USTRY', CONVERSION.ustryIssuer);
+  if (
+    !series?.ustry ||
+    series.network !== NETWORK_KEY ||
+    series.ustry.asset !== ustry.contractId(CONVERSION.passphrase)
+  )
+    throw new Error('This series does not accept the USTRY asset this conversion trades.');
 }
 /** Worst acceptable route price against NAV, in basis points. Only the side that hurts the
  *  user is bounded: paying more than NAV for USTRY, or receiving less than NAV for it. */
-export const MAX_NAV_DEVIATION_BPS = 200n;
+export const MAX_NAV_DEVIATION_BPS = CONVERSION.maxNavDeviationBps;
 
 /** Throws when a quote prices USTRY worse than `nav` (8 decimals, USD) by more than the bound.
  *  The app's 1% slippage minimum only protects against movement away from the quote itself;
@@ -66,7 +155,8 @@ export async function conversionQuote(
   amount: bigint,
   nav: bigint,
 ): Promise<ConversionQuote> {
-  testnet();
+  networkGuard();
+  seriesAssetGuard(seriesId);
   const revision = getActiveSeriesRevision();
   if (
     !allowed(source) ||
@@ -85,17 +175,17 @@ export async function conversionQuote(
       r.destination_asset_issuer === destination.issuer &&
       quantity(r.source_amount) === amount &&
       r.path.length <= 1 &&
-      r.path.every((p) => p.asset_code === 'USDC' && p.asset_issuer === CIRCLE_ISSUER),
+      r.path.every((p) => p.asset_code === 'USDC' && p.asset_issuer === CONVERSION.hopIssuer),
   );
   routes.sort((a, b) => (quantity(a.destination_amount) > quantity(b.destination_amount) ? -1 : 1));
   const best = routes[0];
   if (!best)
     throw new Error(
-      'No executable sandbox liquidity for this pair and amount. Try a smaller amount or retry later.',
+      `No executable ${NETWORK_KEY === 'testnet' ? 'sandbox ' : ''}liquidity for this pair and amount. Try a smaller amount or retry later.`,
     );
   const output = quantity(best.destination_amount);
   assertNavBound(source, amount, output, nav);
-  const minimum = (output * 9900n) / 10000n;
+  const minimum = (output * CONVERSION.minOutBps) / 10000n;
   if (minimum <= 0n) throw new Error('Quoted output is too small.');
   if (getActiveSeriesId() !== seriesId || getActiveSeriesRevision() !== revision)
     throw new Error('Series changed while quoting.');
@@ -113,7 +203,7 @@ export async function conversionQuote(
   };
 }
 function checkQuote(q: ConversionQuote, wallet: string) {
-  testnet();
+  networkGuard();
   if (
     q.wallet !== wallet ||
     getActiveSeriesId() !== q.seriesId ||
@@ -123,7 +213,7 @@ function checkQuote(q: ConversionQuote, wallet: string) {
     throw new Error('Quote expired or selection changed. Get a new quote.');
 }
 export async function missingTrustlines(wallet: string, assets: Asset[]) {
-  testnet();
+  networkGuard();
   const account = await horizon.loadAccount(wallet);
   return assets.filter((a) => {
     const line = account.balances.find(
@@ -131,13 +221,13 @@ export async function missingTrustlines(wallet: string, assets: Asset[]) {
     );
     if (line && 'is_authorized' in line && !line.is_authorized)
       throw new Error(
-        `${a.code} trustline needs issuer authorization. Contact the sandbox issuer.`,
+        `${a.code} trustline needs issuer authorization. Contact the ${NETWORK_KEY === 'testnet' ? 'sandbox ' : ''}issuer.`,
       );
     return !line;
   });
 }
 export async function conversionBalance(wallet: string, asset: Asset): Promise<bigint> {
-  testnet();
+  networkGuard();
   const account = await horizon.loadAccount(wallet);
   const line = account.balances.find(
     (balance) =>
@@ -154,12 +244,12 @@ async function signSubmit(
 ) {
   guard();
   const { signedTxXdr, error } = await signWithWallet(tx.toXDR(), {
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: CONVERSION.passphrase,
     address: wallet,
   });
   if (error) throw new Error(error.message || 'Wallet rejected transaction.');
   guard();
-  const signed = TransactionBuilder.fromXDR(signedTxXdr, Networks.TESTNET);
+  const signed = TransactionBuilder.fromXDR(signedTxXdr, CONVERSION.passphrase);
   if (signed.hash().toString('hex') !== tx.hash().toString('hex'))
     throw new Error('Wallet changed the requested transaction.');
   const result = await horizon.submitTransaction(signed);
@@ -168,14 +258,14 @@ async function signSubmit(
 }
 export async function addConversionTrustlines(wallet: string, seriesId: string, assets: Asset[]) {
   const revision = getActiveSeriesRevision();
-  testnet();
+  networkGuard();
   const missing = await missingTrustlines(wallet, assets);
   if (!missing.length) throw new Error('Required trustlines already exist.');
   if (missing.some((a) => !allowed(a))) throw new Error('Unsupported trustline.');
   const account = await horizon.loadAccount(wallet);
   const builder = new TransactionBuilder(account, {
     fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: CONVERSION.passphrase,
   });
   missing.forEach((asset) => builder.addOperation(Operation.changeTrust({ asset })));
   return signSubmit(wallet, builder.setTimeout(180).build(), () => {
@@ -194,7 +284,7 @@ export async function executeConversion(wallet: string, q: ConversionQuote) {
   );
   if (!balance || /^0(?:\.0+)?$/.test(balance.balance) || quantity(balance.balance) < q.amount)
     throw new Error('Insufficient source asset balance.');
-  const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+  const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: CONVERSION.passphrase })
     .addOperation(
       Operation.pathPaymentStrictSend({
         source: wallet,

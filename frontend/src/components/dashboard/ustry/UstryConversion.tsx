@@ -11,10 +11,10 @@ import { useWallet } from '@/context/WalletContext';
 import { useToast } from '@/context/ToastContext';
 import {
   addConversionTrustlines,
-  CIRCLE_ISSUER,
+  CONVERSION,
   conversionQuote,
   executeConversion,
-  GATAL_ISSUER,
+  SLIPPAGE_LABEL,
   swapAsset,
   USTRY_ISSUER,
   type ConversionQuote,
@@ -33,7 +33,7 @@ export default function UstryConversion({
   const { activeSeries } = useSeries();
   const { address, onCorrectNetwork, openWalletPicker } = useWallet();
   const { push, update } = useToast();
-  const [issuer, setIssuer] = useState(GATAL_ISSUER);
+  const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
   const [reverse, setReverse] = useState(false);
   const [amount, setAmount] = useState('');
   const [quote, setQuote] = useState<ConversionQuote | null>(null);
@@ -170,8 +170,11 @@ export default function UstryConversion({
             setIssuer(value);
           }}
         >
-          <option value={GATAL_ISSUER}>GATAL test USDC · Blend asset</option>
-          <option value={CIRCLE_ISSUER}>GBBD test USDC · Circle testnet</option>
+          {CONVERSION.usdc.map((u) => (
+            <option key={u.issuer} value={u.issuer}>
+              {u.label}
+            </option>
+          ))}
         </IssuerSelect>
         <AmountField
           label="You pay"
@@ -203,7 +206,7 @@ export default function UstryConversion({
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-muted-foreground">Slippage limit</span>
-            <span>1%</span>
+            <span>{SLIPPAGE_LABEL}</span>
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-muted-foreground">Quote</span>
@@ -252,8 +255,9 @@ export default function UstryConversion({
           </Button>
         )}
         <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-          Output returns to your wallet. The test USDC issuers may trade at different prices.
-          Conversion needs test XLM for fees.
+          Output returns to your wallet.
+          {CONVERSION.usdc.length > 1 && ' The test USDC issuers may trade at different prices.'}{' '}
+          Conversion needs {CONVERSION.feeAssetLabel} for fees.
         </p>
         <details className="border-t border-border pt-3">
           <summary className="cursor-pointer text-[12px] font-medium">

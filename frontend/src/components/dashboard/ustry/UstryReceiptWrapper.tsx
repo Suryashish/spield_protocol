@@ -8,12 +8,12 @@ import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import {
   addConversionTrustlines,
-  CIRCLE_ISSUER,
+  CONVERSION,
   conversionBalance,
   conversionQuote,
   executeConversion,
-  GATAL_ISSUER,
   missingTrustlines,
+  SLIPPAGE_LABEL,
   swapAsset,
   USTRY_ISSUER,
   type ConversionQuote,
@@ -42,7 +42,7 @@ export default function UstryReceiptWrapper({
 }) {
   const { push, update } = useToast();
   const [mode, setMode] = useState<Mode>('wrap');
-  const [issuer, setIssuer] = useState(GATAL_ISSUER);
+  const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
   const [amount, setAmount] = useState('');
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
   const [quote, setQuote] = useState<ConversionQuote | null>(null);
@@ -379,8 +379,11 @@ export default function UstryReceiptWrapper({
           disabled={busy}
           onChange={(value) => reset(undefined, value)}
         >
-          <option value={GATAL_ISSUER}>GATAL test USDC</option>
-          <option value={CIRCLE_ISSUER}>Circle testnet USDC</option>
+          {CONVERSION.usdc.map((u) => (
+            <option key={u.issuer} value={u.issuer}>
+              {u.label}
+            </option>
+          ))}
         </IssuerSelect>
         <AmountField
           label="You pay"
@@ -451,7 +454,7 @@ export default function UstryReceiptWrapper({
               <span>{m.data ? `$${units(m.data.latest.price, 8)} / USTRY` : '—'}</span>
             </div>
           )}
-          <div className="flex justify-between gap-2"><span className="text-muted-foreground">Swap slippage limit</span><span>1%</span></div>
+          <div className="flex justify-between gap-2"><span className="text-muted-foreground">Swap slippage limit</span><span>{SLIPPAGE_LABEL}</span></div>
           <div className="flex justify-between gap-2"><span className="text-muted-foreground">Quote</span><span>{quoting ? 'Updating…' : quote ? expired ? 'Refreshing…' : `${Math.ceil((quote.expires - now) / 1000)}s remaining` : entered > 0n ? 'Waiting for live quote' : 'Enter an amount'}</span></div>
         </div>
         {capExceeded && <p className="text-xs text-danger-text">The quoted USTRY exceeds this series&apos; deposit cap.</p>}
@@ -475,7 +478,7 @@ export default function UstryReceiptWrapper({
           {product === 'ptyt'
             ? 'USDC conversion and PT/YT minting or redemption require separate wallet confirmations. PT and YT use USD face; USDC received on exit depends on USTRY NAV and market liquidity.'
             : 'The swap and receipt action require separate wallet confirmations.'}{' '}
-          If a later step fails, intermediate USTRY stays in your wallet. Use <Link to="/markets" className="underline">Markets</Link> to convert it back. Test XLM is needed for fees.
+          If a later step fails, intermediate USTRY stays in your wallet. Use <Link to="/markets" className="underline">Markets</Link> to convert it back. {CONVERSION.feeAssetLabel === 'XLM' ? 'XLM' : 'Test XLM'} is needed for fees.
         </p>
       </CardContent>
     </Card>

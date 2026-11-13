@@ -66,6 +66,84 @@ try {
       app.setActiveSeriesId(ustry.id);
       assert.equal(app.getActiveSeriesId(), initial);
       assert.throws(() => app.ustryContracts(ustry), /not available on/);
+      // Mainnet conversion profile: genuine Etherfuse USTRY, Circle USDC only, tighter bounds.
+      const MAINNET_USTRY = 'GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC';
+      const MAINNET_USDC = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+      const MAINNET_SAC = 'CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR';
+      assert.equal(app.CONVERSION.network, 'mainnet');
+      assert.equal(app.CONVERSION.passphrase, Networks.PUBLIC);
+      assert.equal(app.USTRY_ISSUER, MAINNET_USTRY);
+      assert.deepEqual(app.CONVERSION.usdc.map((u) => u.issuer), [MAINNET_USDC]);
+      assert.equal(app.SLIPPAGE_LABEL, '0.5%');
+      assert.equal(app.swapAsset('USTRY', MAINNET_USTRY).contractId(Networks.PUBLIC), MAINNET_SAC);
+      // A synthetic mainnet series (nothing is deployed yet) pointing at the real USTRY SAC.
+      const placeholder = (n) => StrKey.encodeContract(Buffer.alloc(32, n));
+      const mainnetSeries = {
+        source: 'ustry', id: 'mainnet-ustry-test', name: 'USTRY Test', durationLabel: '30 Days',
+        network: 'mainnet', expiry: Math.floor(Date.now() / 1000) + 86400, maturityDate: '',
+        fixedAprPct: 0, ptCode: 'PT-USTRY', description: '',
+        ustry: {
+          version: 2, network: 'mainnet', series: placeholder(1), oracle: 'CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF',
+          receipt: placeholder(2), pt: placeholder(3), yt: placeholder(4), asset: MAINNET_SAC,
+          expiry: Math.floor(Date.now() / 1000) + 86400, maxAge: 46800,
+        },
+      };
+      app.ALL_SERIES.push(mainnetSeries);
+      app.setActiveSeriesId(mainnetSeries.id);
+      assert.equal(app.getActiveSeriesId(), mainnetSeries.id);
+      const usdcM = app.swapAsset('USDC', MAINNET_USDC);
+      const ustryM = app.swapAsset('USTRY', MAINNET_USTRY);
+      const nav = 108000000n; // $1.08
+      let route = { destination_amount: '925.0000000', path: [] };
+      Horizon.Server.prototype.strictSendPaths = (src, amount, dests) => ({
+        call: async () => ({
+          records: [
+            {
+              source_asset_code: src.code, source_asset_issuer: src.issuer,
+              destination_asset_code: dests[0].code, destination_asset_issuer: dests[0].issuer,
+              source_amount: amount, destination_amount: route.destination_amount, path: route.path,
+            },
+          ],
+        }),
+      });
+      // 1000 USDC -> 925 USTRY = $1.0811/USTRY, +10 bps over NAV: accepted, 0.5% minimum.
+      const q = await app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav);
+      assert.equal(q.output, 9250000000n);
+      assert.equal(q.minimum, 9203750000n);
+      // 1000 USDC -> 920 USTRY = $1.0870/USTRY, +65 bps: refused on mainnet (testnet allows 200).
+      route = { destination_amount: '920.0000000', path: [] };
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav),
+        /above the/,
+      );
+      // The stale 106.7 USDC ask on the real book must never be accepted.
+      route = { destination_amount: '9.3720000', path: [] };
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav),
+        /above the/,
+      );
+      // Testnet assets and hops are not tradable from a mainnet build.
+      route = { destination_amount: '925.0000000', path: [] };
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, app.swapAsset('USDC', app.GATAL_ISSUER), ustryM, 10000000000n, nav),
+        /supported asset pair/,
+      );
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, app.swapAsset('USTRY', 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4'), 10000000000n, nav),
+        /supported asset pair/,
+      );
+      route = { destination_amount: '925.0000000', path: [{ asset_code: 'USDC', asset_issuer: app.CIRCLE_ISSUER }] };
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav),
+        /No executable liquidity/,
+      );
+      // A series whose asset is not genuine USTRY is refused before any quote.
+      mainnetSeries.ustry.asset = placeholder(9);
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, nav),
+        /does not accept the USTRY asset/,
+      );
+      mainnetSeries.ustry.asset = MAINNET_SAC;
       continue;
     }
     assert.equal(app.quantity('1.0000001'), 10000001n);
@@ -139,6 +217,12 @@ try {
       app.entitlement({ factor: 1000000000000000000n, yt: 10000000n, accrued: 2n }, state),
       909092n,
     );
+    // Testnet profile must be exactly what the app used before conversion became network-aware.
+    assert.equal(app.CONVERSION.network, 'testnet');
+    assert.equal(app.USTRY_ISSUER, 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4');
+    assert.deepEqual(app.CONVERSION.usdc.map((u) => u.issuer), [app.GATAL_ISSUER, app.CIRCLE_ISSUER]);
+    assert.equal(app.MAX_NAV_DEVIATION_BPS, 200n);
+    assert.equal(app.SLIPPAGE_LABEL, '1%');
     const source = app.swapAsset('USDC', app.GATAL_ISSUER),
       destination = app.swapAsset('USTRY', app.USTRY_ISSUER);
     Horizon.Server.prototype.strictSendPaths = () => ({
