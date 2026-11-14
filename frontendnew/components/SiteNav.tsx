@@ -29,9 +29,7 @@ const LINKS: Array<{ label: string; href: string }> = [
 ];
 
 export default function SiteNav() {
-  /* On the new vision the landing anchors stay in the same document: a
-     rooted `/#vault` would drop `?edition=devcon` from the URL while the
-     page kept showing the vision, and a reload would land on classic. */
+  /* On the landing page the anchors stay in the same document. */
   const { edition } = useEdition();
   const vision = edition === "devcon";
   const linkHref = (href: string) => (vision ? href.replace(/^\/#/, "#") : href);
@@ -119,7 +117,7 @@ export default function SiteNav() {
     >
       <Link
         className="flex items-center gap-[10px] font-display text-[21px] font-bold tracking-[-0.02em]"
-        href={vision ? "/?edition=devcon" : "/"}
+        href="/"
         aria-label="Spield home"
       >
         <BrandMark />

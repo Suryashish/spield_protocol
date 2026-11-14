@@ -1,26 +1,21 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect } from "react";
 
 /**
  * Which landing page the visitor is looking at.
  *
- * "classic" is the vault; "devcon" is the event edition, a different page
- * built over the same server-rendered SEO graph. The edition lives in the
- * URL (`?edition=devcon`) rather than localStorage: a booth QR code can
- * point straight at it, a shared link opens the version that was shared,
- * and a visitor who wanders in from search on a later day gets the
- * normal site instead of an event page that outlived the event.
+ * There is one landing page now: the DevCon vision. The classic vault page
+ * and the switch between the two are retired, so the home route always
+ * renders the vision and nothing reads `?edition=` any more (an old
+ * `?edition=devcon` link still lands on the same page).
  *
- * Switching pushes a history entry, so the back button undoes it.
+ * The context stays because the shared sections and the nav and footer,
+ * which also render on /learn and the other content pages, still ask
+ * whether they are on the vision. Only the landing page provides it; every
+ * other page reads the default, "classic", and keeps its own theme.
  */
 export type Edition = "classic" | "devcon";
-
-const PARAM = "edition";
-
-function readEdition(): Edition {
-  return new URLSearchParams(location.search).get(PARAM) === "devcon" ? "devcon" : "classic";
-}
 
 function savedTheme() {
   try {
@@ -30,70 +25,28 @@ function savedTheme() {
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-const EditionContext = createContext<{
-  edition: Edition;
-  setEdition: (e: Edition) => void;
-}>({ edition: "classic", setEdition: () => {} });
+const EditionContext = createContext<{ edition: Edition }>({ edition: "classic" });
 
 export function useEdition() {
   return useContext(EditionContext);
 }
 
 /**
- * Renders exactly one of the two trees, so the edition not on screen has
- * no listeners, no canvas and no video running behind the other.
- *
- * The server always renders classic, because it cannot see the query
- * string of a statically built page. The bootstrap script in the layout
- * sets `data-edition` on <html> before paint, and CSS hides the classic
- * tree under it, so a `?edition=devcon` load never flashes the vault
- * before React swaps it out.
+ * Wraps the landing page. The layout's bootstrap marks `data-edition` and
+ * forces dark on `/` before paint; this keeps that true after a client-side
+ * navigation back to `/`, and hands the saved theme back when the visitor
+ * leaves for a page that is not the vision.
  */
-export default function EditionSwitch({
-  classic,
-  devcon,
-}: {
-  classic: React.ReactNode;
-  devcon: React.ReactNode;
-}) {
-  /* null until the URL has been read on the client: rendered as classic,
-     but not yet written back to <html>, or the first commit would clear
-     the bootstrap's `devcon` mark and unhide the vault for a frame */
-  const [edition, setState] = useState<Edition | null>(null);
-
+export default function VisionEdition({ children }: { children: React.ReactNode }) {
   useEffect(() => {
-    setState(readEdition());
-    const onPop = () => setState(readEdition());
-    addEventListener("popstate", onPop);
-    return () => removeEventListener("popstate", onPop);
-  }, []);
-
-  /* The new vision is a night page whatever the visitor's theme is, so it
-     forces dark while it is up and hands the saved choice back on the way
-     out. Nothing is written to storage: the toggle is the only thing that
-     records a preference. */
-  useEffect(() => {
-    if (!edition) return;
     const root = document.documentElement;
-    root.setAttribute("data-edition", edition);
-    root.setAttribute("data-theme", edition === "devcon" ? "dark" : savedTheme());
-  }, [edition]);
-
-  const setEdition = useCallback((next: Edition) => {
-    const url = new URL(location.href);
-    if (next === "devcon") url.searchParams.set(PARAM, "devcon");
-    else url.searchParams.delete(PARAM);
-    url.hash = "";
-    history.pushState(null, "", url);
-    setState(next);
-    /* a new page, so it starts at the top: the classic hero is a 240vh
-       scrub and the visitor clicked from inside it */
-    scrollTo({ top: 0, behavior: "instant" });
+    root.setAttribute("data-edition", "devcon");
+    root.setAttribute("data-theme", "dark");
+    return () => {
+      root.removeAttribute("data-edition");
+      root.setAttribute("data-theme", savedTheme());
+    };
   }, []);
 
-  return (
-    <EditionContext.Provider value={{ edition: edition ?? "classic", setEdition }}>
-      {edition === "devcon" ? devcon : <div className="edition-classic">{classic}</div>}
-    </EditionContext.Provider>
-  );
+  return <EditionContext.Provider value={{ edition: "devcon" }}>{children}</EditionContext.Provider>;
 }

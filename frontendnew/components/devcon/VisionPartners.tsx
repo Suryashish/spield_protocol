@@ -8,14 +8,15 @@ import { PARTNERS } from "@/components/Partners";
  * "Built on the Stellar ecosystem", on the new vision: what Spield is built
  * on, drawn as what it is built inside.
  *
- * Spield sits at the centre of three orbits. The nearest is USDC, the asset
- * it settles in; then Blend, the market its yield comes from; then Stellar,
- * the network everything runs on. Each layer's mark rides its own ring and
- * a point of light sits still on every ring, the three spread round so the
- * picture stays calm. Hovering a layer lights its ring.
+ * Spield sits at the centre of four orbits. The nearest is USDC, the asset
+ * it settles in; then Blend, the lending market its yield comes from; then
+ * USTRY, the tokenized US Treasury it is bringing in as a second yield
+ * source; then Stellar, the network everything runs on. Each layer's mark
+ * rides its own ring and a point of light sits still on every ring, spread
+ * round so the picture stays calm. Hovering a layer lights its ring.
  *
  * A phone gets the same picture, not a different one. The desktop frame is
- * too flat to hold three labelled marks at that width, so the phone draws
+ * too flat to hold four labelled marks at that width, so the phone draws
  * the same rings in a squarer frame and moves each mark round its ring to
  * where its label fits: nothing on the right edge, nothing under the core,
  * where the beam down into the mechanism runs (Descent.tsx). CSS shows one
@@ -40,27 +41,29 @@ type Layout = { w: number; h: number; cx: number; cy: number; rings: Ring[] };
    share a side */
 const WIDE: Layout = {
   w: 1000,
-  h: 400,
+  h: 420,
   cx: 500,
-  cy: 200,
+  cy: 210,
   rings: [
-    { name: "USDC", rx: 180, ry: 58, at: 152, dot: -120 },
-    { name: "Blend", rx: 320, ry: 104, at: -24, dot: -80 },
-    { name: "Stellar", rx: 460, ry: 150, at: 196, dot: 105 },
+    { name: "USDC", rx: 150, ry: 46, at: 150, dot: -110 },
+    { name: "Blend", rx: 260, ry: 82, at: -28, dot: 140 },
+    { name: "USTRY", rx: 370, ry: 120, at: 205, dot: -62 },
+    { name: "Stellar", rx: 470, ry: 158, at: 55, dot: -128 },
   ],
 };
 
-/* the phone frame: the same three rings, opened up into a squarer frame
+/* the phone frame: the same four rings, opened up into a squarer frame
    so the marks have room, and turned round to where their labels fit */
 const TALL: Layout = {
   w: 1000,
-  h: 800,
+  h: 900,
   cx: 500,
-  cy: 316,
+  cy: 360,
   rings: [
-    { name: "USDC", rx: 225, ry: 130, at: 198, dot: 25 },
-    { name: "Blend", rx: 345, ry: 210, at: -38, dot: 160 },
-    { name: "Stellar", rx: 462, ry: 296, at: 112, dot: -100 },
+    { name: "USDC", rx: 190, ry: 112, at: 196, dot: -60 },
+    { name: "Blend", rx: 290, ry: 178, at: -40, dot: -120 },
+    { name: "USTRY", rx: 385, ry: 248, at: 40, dot: 250 },
+    { name: "Stellar", rx: 466, ry: 318, at: 112, dot: -70 },
   ],
 };
 

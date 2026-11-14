@@ -7,7 +7,6 @@ import BrandMark from "@/components/BrandMark";
 import { NETWORK } from "@/lib/series";
 import { SITE } from "@/lib/seo/site";
 import { useEdition } from "@/components/edition/Edition";
-import { ClassicLink } from "@/components/edition/EditionToggle";
 import { StoneFilter } from "@/components/devcon/StoneTitle";
 
 /**
@@ -243,8 +242,6 @@ export default function SiteFooter() {
               <span className="text-muted">Stellar &amp; Soroban</span>.
             </p>
             <p className="f-up flex items-center gap-5" style={d(480)}>
-              {/* the new vision's way back out, kept off its hero */}
-              {stone && <ClassicLink className="footer-link footer-link-sm cursor-pointer" />}
               <a className="footer-top group" href="#">
                 Back to top
                 <span className="inline-block -rotate-90 transition-transform duration-200 group-hover:-translate-y-[2px]">

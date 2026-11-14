@@ -53,3 +53,22 @@ export function UsdcMark({ size = 20, className }: MarkProps) {
     </svg>
   );
 }
+
+/**
+ * USTRY — Etherfuse's tokenized US Treasury. No mark of theirs is bundled
+ * here, so this is a plain glyph of our own: a treasury portico (pediment,
+ * three columns, a base) in a ring. Monochrome, so like Stellar's it
+ * follows currentColor.
+ */
+export function UstryMark({ size = 20, className }: MarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" {...box(size)} className={className} aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="11" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path fill="currentColor" d="M12 4.6 18.4 8.3v1.2H5.6V8.3z" />
+      <rect fill="currentColor" x="7" y="10.5" width="1.8" height="5.6" rx="0.3" />
+      <rect fill="currentColor" x="11.1" y="10.5" width="1.8" height="5.6" rx="0.3" />
+      <rect fill="currentColor" x="15.2" y="10.5" width="1.8" height="5.6" rx="0.3" />
+      <rect fill="currentColor" x="5.6" y="17" width="12.8" height="1.6" rx="0.3" />
+    </svg>
+  );
+}

@@ -4,7 +4,6 @@ import { SERIES, fmtUsd, fmtInt } from "@/lib/series";
 import { ArrowDown, ArrowRight, DriftLock } from "@/components/icons";
 import Illustrative from "@/components/Illustrative";
 import { SITE } from "@/lib/seo/site";
-import { DevconChip } from "@/components/edition/EditionToggle";
 import { useVaultScene } from "./useVaultScene";
 
 /**
@@ -95,7 +94,6 @@ export default function Hero() {
                 sit lower and give the headline more sky above it. */}
             <div className="absolute inset-0 z-3 flex flex-col items-center justify-center px-[clamp(20px,4vw,56px)] py-[clamp(24px,3.4vw,52px)] max-[900px]:pb-[18vh]">
               <div className="hero-center flex w-full max-w-[960px] flex-col items-center text-center">
-                <DevconChip style={{ "--d": "140ms" } as React.CSSProperties} />
                 <h1 className="font-display font-medium text-onstage leading-[1.03] tracking-[-0.026em] [text-rendering:optimizeLegibility] text-[clamp(46px,6.6vw,96px)] max-[480px]:text-[clamp(38px,11.2vw,54px)]">
                   <span className="line">
                     <span className="line-inner" style={{ "--d": "200ms" } as React.CSSProperties}>

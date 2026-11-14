@@ -167,10 +167,10 @@ export const viewport: Viewport = {
 /**
  * Runs before paint: restores the saved theme (or system preference)
  * and flags JS availability so reveal states only apply when they can
- * resolve. It also marks a `?edition=devcon` load, so the classic page is
- * hidden before paint rather than flashing up ahead of the DevCon one. Keeping it inline prevents any theme flash.
+ * resolve. On the landing page it also marks the DevCon edition and forces
+ * dark, since the vision is a night page, so it paints in its own colours. Keeping it inline prevents any theme flash.
  */
-const bootstrap = `(function(){try{document.documentElement.classList.add('js');var s=localStorage.getItem('spield-theme');var t=s||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);if(new URLSearchParams(location.search).get('edition')==='devcon'){document.documentElement.setAttribute('data-edition','devcon');document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();`;
+const bootstrap = `(function(){try{document.documentElement.classList.add('js');var s=localStorage.getItem('spield-theme');var t=s||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);if(location.pathname==='/'){document.documentElement.setAttribute('data-edition','devcon');document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();`;
 
 export default function RootLayout({
   children,

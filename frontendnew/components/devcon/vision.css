@@ -42,6 +42,13 @@
   display: none;
 }
 
+/* No frosted bar behind the nav once the page scrolls: on pure black it
+   read as a heavy black band across the top. The links pill and the
+   buttons carry their own surfaces, so they stay legible over content. */
+[data-edition="devcon"] .site-nav::before {
+  display: none;
+}
+
 /* the primary's hover was a literal green */
 [data-edition="devcon"] .btn-primary:hover {
   background-color: #ffffff;
@@ -1577,11 +1584,13 @@
 }
 .vps-stage[data-hover="USDC"] [data-ring="USDC"],
 .vps-stage[data-hover="Blend"] [data-ring="Blend"],
+.vps-stage[data-hover="USTRY"] [data-ring="USTRY"],
 .vps-stage[data-hover="Stellar"] [data-ring="Stellar"] {
   opacity: 1;
 }
 .vps-stage[data-hover="USDC"] [data-ring="USDC"] .vps-ring-path,
 .vps-stage[data-hover="Blend"] [data-ring="Blend"] .vps-ring-path,
+.vps-stage[data-hover="USTRY"] [data-ring="USTRY"] .vps-ring-path,
 .vps-stage[data-hover="Stellar"] [data-ring="Stellar"] .vps-ring-path {
   stroke-width: 1.5;
 }

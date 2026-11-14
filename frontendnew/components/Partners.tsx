@@ -1,7 +1,7 @@
 "use client";
 
 import { useInView } from "@/lib/useInView";
-import { BlendMark, StellarMark, UsdcMark } from "@/components/logos";
+import { BlendMark, StellarMark, UsdcMark, UstryMark } from "@/components/logos";
 import { useEdition } from "@/components/edition/Edition";
 import VisionPartners from "@/components/devcon/VisionPartners";
 
@@ -56,6 +56,15 @@ export const PARTNERS: {
        illustrative mark (a jar), not a flat geometric one, and detail costs
        legibility at strip size in a way a two-stroke swoosh never pays */
     size: 27,
+  },
+  {
+    name: "USTRY",
+    role: "Treasury yield source",
+    href: "https://www.etherfuse.com",
+    Mark: UstryMark,
+    /* a ringed glyph like USDC's disc, but line-weight rather than solid,
+       so it can sit a size up without reading heavier */
+    size: 22,
   },
   {
     name: "USDC",
