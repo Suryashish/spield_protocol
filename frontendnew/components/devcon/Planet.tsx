@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { useBakedFilter, useBakedSvg } from "./useBakedSvg";
 
 /**
  * The world the new vision stands on: a sphere far wider than the screen,
@@ -18,9 +19,19 @@ import { useEffect, useRef } from "react";
  * composites it and redraws the sparkles.
  */
 export default function Planet() {
+  /* Drawn once to a bitmap after the arrival: Safari re-runs the rock
+     filter and all four masks on the CPU for every tile of this layer it
+     paints (useBakedSvg.ts). Only the lit crown is baked, down to y 420,
+     which holds the haze, the limb and all of the rock; below that the
+     world is plain black with its limb off the sides of the screen, so a
+     plain black disc (`.svg-keep`) stands in for it. If the crown is too
+     large to bake on this screen, the rock alone is baked instead. */
+  const ref = useRef<SVGSVGElement>(null);
+  useBakedSvg(ref, { after: 2700, font: false, region: [-60, -60, 1120, 480] });
+  useBakedFilter(ref, { after: 3300 });
   return (
     <>
-      <svg className="vp" viewBox="0 0 1000 1000" aria-hidden="true">
+      <svg ref={ref} className="vp" viewBox="0 0 1000 1000" aria-hidden="true">
         <defs>
           {/* only the crown is ever lit, so the rock is computed for the top
               of the sphere alone and not across a 2000px square */}
@@ -78,16 +89,29 @@ export default function Planet() {
             <stop offset="0.35" stopColor="#fff" stopOpacity="0.35" />
             <stop offset="0.6" stopColor="#fff" stopOpacity="0" />
           </linearGradient>
+          {/* the plain disc below the baked crown; one unit of overlap so
+              the two never show a seam */}
+          <clipPath id="vp-below">
+            <rect x="-100" y="419" width="1200" height="700" />
+          </clipPath>
           <mask id="vp-haze-mask" maskUnits="userSpaceOnUse" x="-100" y="-100" width="1200" height="1200">
             <rect x="-100" y="-100" width="1200" height="1200" fill="url(#vp-haze-fall)" />
           </mask>
         </defs>
 
+        <circle className="svg-keep" cx="500" cy="500" r="500" fill="#000" clipPath="url(#vp-below)" />
         <circle cx="500" cy="500" r="560" fill="url(#vp-haze)" mask="url(#vp-haze-mask)" />
         <g mask="url(#vp-edge)">
           <circle cx="500" cy="500" r="500" fill="#000" />
           <g mask="url(#vp-fade)">
-            <rect width="1000" height="1000" filter="url(#vp-rock)" mask="url(#vp-mask)" opacity="0.72" />
+            <rect
+              width="1000"
+              height="1000"
+              filter="url(#vp-rock)"
+              mask="url(#vp-mask)"
+              opacity="0.72"
+              data-bake="0 0 1000 400"
+            />
           </g>
         </g>
       </svg>

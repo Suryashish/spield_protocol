@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
 
 /**
  * Which landing page the visitor is looking at.
@@ -10,10 +10,11 @@ import { createContext, useContext, useEffect } from "react";
  * renders the vision and nothing reads `?edition=` any more (an old
  * `?edition=devcon` link still lands on the same page).
  *
- * The context stays because the shared sections and the nav and footer,
- * which also render on /learn and the other content pages, still ask
- * whether they are on the vision. Only the landing page provides it; every
- * other page reads the default, "classic", and keeps its own theme.
+ * The context stays because the shared sections and the nav and footer
+ * ask whether they are on the vision. The landing page provides it, and so
+ * do the Learn, Glossary and Compare routes (their route-group layout) and
+ * the 404 page, which are night pages in the same palette. Anything outside
+ * those reads the default, "classic", and keeps its own theme.
  */
 export type Edition = "classic" | "devcon";
 
@@ -32,13 +33,18 @@ export function useEdition() {
 }
 
 /**
- * Wraps the landing page. The layout's bootstrap marks `data-edition` and
- * forces dark on `/` before paint; this keeps that true after a client-side
- * navigation back to `/`, and hands the saved theme back when the visitor
- * leaves for a page that is not the vision.
+ * Wraps every page drawn in the vision. The layout's bootstrap marks
+ * `data-edition` and forces dark on those paths before paint; this keeps it
+ * true after a client-side navigation onto one, and hands the saved theme
+ * back when the visitor leaves for a page that is not the vision.
+ *
+ * A layout effect, so it lands in the same commit as the page it wraps:
+ * moving between two vision pages (say `/` to `/learn`) unmounts one
+ * provider and mounts the next in that commit, the old cleanup and the new
+ * effect run back to back, and the browser never paints in between.
  */
 export default function VisionEdition({ children }: { children: React.ReactNode }) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.setAttribute("data-edition", "devcon");
     root.setAttribute("data-theme", "dark");

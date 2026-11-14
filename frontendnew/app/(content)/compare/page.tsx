@@ -36,7 +36,7 @@ export default function CompareHub() {
           ),
         }}
       />
-      <Doc wide>
+      <Doc wide ornament="binary">
         <Crumbs trail={[{ name: "Home", href: "/" }, { name: "Compare" }]} />
 
         <header className="hub-head">
@@ -52,7 +52,7 @@ export default function CompareHub() {
 
         <section className="hub-group hub-groups">
           <h2 className="hub-group-title">Head to head</h2>
-          <ul className="hub-list">
+          <ul className="hub-list hub-list-cards hub-list-versus">
             {COMPARISONS.map((c) => (
               <li key={c.slug}>
                 <Link className="hub-row" href={`/compare/${c.slug}`}>
@@ -71,7 +71,7 @@ export default function CompareHub() {
             The comparisons say how the platforms differ. The guides say{" "}
             <strong>what to do about it</strong>.
           </p>
-          <Link className="btn btn-outline" href="/learn">
+          <Link className="btn btn-primary" href="/learn">
             Read the guides
           </Link>
         </div>

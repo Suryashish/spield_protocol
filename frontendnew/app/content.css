@@ -1,24 +1,84 @@
 /* ============================================================
-   The Learn hub, the glossary and the comparisons.
+   The Learn hub, the glossary and the comparisons, at night.
 
-   Same page, different job. The landing page argues; these pages
-   explain, and the difference has to show up as density rather than as
-   a different design. So everything here is built from the tokens
-   globals.css already defines, and from the one structural idea that
-   page settled on: things are separated by hairlines and by space, not
-   by boxes. There is no card in this file. An answer box, a callout, a
-   set of takeaways — each is a rule and a measure of silence, because a
-   page with nine framed panels down it reads as a dashboard, and this
-   is prose.
+   These pages are drawn in the landing page's vision: the same black,
+   the same pale stone ink, white light as the only accent, and the same
+   small vocabulary of marks. Hairlines that fade at their ends rather
+   than rules that stop dead. Hollow diamonds that light up. Mono
+   eyebrows. The lit pill for the one thing to do next. Every colour
+   below is either a token from the vision's block in vision.css or a
+   white at some opacity, so the page has no hue of its own.
 
-   Type is set on the same three faces: Satoshi for anything that is a
-   heading, Geist for reading, Geist Mono for the small tracked-out
-   labels that say what a thing is. One word per display heading takes
-   the serif italic, exactly as the sections downstairs do.
+   Same page, different job, though. The landing page argues; these
+   pages explain, and the difference shows up as density. Prose stays
+   on hairlines and space; the few things that are panels (the answer
+   box, a callout, a table, a pillar card) are panels because they are
+   lifted out of the reading flow on purpose.
+
+   Performance, because these pages are long: nothing here moves on
+   scroll, and there is no filter, no blur and no backdrop-filter
+   anywhere in this file. The sky is a fixed layer of static tiles; the
+   only motion is opacity, colour and a 2px lift on hover.
    ============================================================ */
 
+/* ---------- the night itself ---------- */
+
+.night {
+  --hair: rgba(255, 255, 255, 0.075);
+  --hair-mid: rgba(255, 255, 255, 0.12);
+  --hair-hi: rgba(255, 255, 255, 0.22);
+  --panel: #060606;
+  --node: rgba(255, 255, 255, 0.42);
+  position: relative;
+  background: var(--canvas);
+}
+
+/* The stars: the landing page's two tiles, held still (NightSky.tsx). */
+.night-sky {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.night-sky-far,
+.night-sky-near {
+  position: absolute;
+  inset: 0;
+  background-repeat: repeat;
+}
+.night-sky-far {
+  background-image: url("/night/stars-far.svg");
+  background-size: 520px 520px;
+}
+.night-sky-near {
+  background-image: url("/night/stars-near.svg");
+  background-size: 860px 860px;
+  background-position: 230px 140px;
+  opacity: 0.8;
+}
+
+/* The nav has no bar on the vision (vision.css hides it), which is right
+   over a hero and wrong over four thousand words of prose: the text
+   scrolls straight under the wordmark. A plain fade from the night
+   gives the nav its ground back without a blur. */
+[data-edition="devcon"] .night .site-nav::before {
+  display: block;
+  inset: 0 0 -28px;
+  background: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.92) 58%, rgba(0, 0, 0, 0));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 0;
+}
+
+/* The footer sits on the page's own black; its rounded plate and its
+   glow belong to the landing page's closing world, which is not here. */
+.night .footer {
+  position: relative;
+  z-index: 1;
+}
+
 /* ---------- the column ----------
-   65ch of body text, and a rail beside it on a wide screen. The rail
+   68ch of body text, and a rail beside it on a wide screen. The rail
    is the table of contents; it is not sticky chrome, it is a margin
    note that happens to stay put. */
 
@@ -29,11 +89,13 @@
   max-width: 1220px;
   padding-inline: clamp(20px, 4vw, 48px);
   /* clears the fixed 80px nav, plus air */
-  padding-top: clamp(112px, 15vh, 168px);
+  padding-top: clamp(120px, 16vh, 176px);
   padding-bottom: clamp(72px, 10vh, 120px);
 }
 
 .doc-grid {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: clamp(36px, 5vw, 72px);
@@ -46,27 +108,64 @@
 
 .doc-body {
   min-width: 0;
-  /* the reading measure. A guide is prose and prose has one right
-     width; the rail beside it is what uses the rest of the screen */
   max-width: 68ch;
 }
-/* A hub is not prose — it is a list you scan, and its rows want the
-   width the rail would otherwise take. The descriptions inside stay
-   capped at their own measure, so nothing here is set wider than it
-   can be read at. */
 .doc-body-wide {
   max-width: 1000px;
+}
+.doc-hub .doc-body-wide {
+  max-width: none;
+}
+
+/* ---------- the sky over the head of the page (Ornament.tsx) ---------- */
+
+/* Full-bleed, from the top of the page down past the title. Moonlight
+   pooled at the top, as the hero's horizon is, then the drawing. */
+.doc-sky {
+  position: absolute;
+  top: 0;
+  left: calc(50% - 50vw);
+  width: 100vw;
+  height: min(820px, 100%);
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(60% 420px at 50% 0, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0) 100%);
+}
+.doc-ornament {
+  position: absolute;
+  top: clamp(96px, 12vh, 140px);
+  right: max(-40px, calc(50vw - 690px));
+  width: clamp(420px, 44vw, 660px);
+  height: auto;
+  overflow: visible;
+}
+@media (max-width: 1100px) {
+  .doc-ornament {
+    right: -120px;
+    opacity: 0.7;
+  }
+}
+@media (max-width: 760px) {
+  /* on a phone the drawing goes up behind the eyebrow, small and quiet,
+     and never under the title's lines */
+  .doc-ornament {
+    top: 54px;
+    right: -170px;
+    width: 420px;
+    opacity: 0.5;
+  }
 }
 
 /* ---------- the head of a document ---------- */
 
+/* the landing page's eyebrow pill, with a star for its dot */
 .doc-kicker {
   display: inline-flex;
   align-items: center;
   gap: 9px;
   border: 1px solid var(--border);
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  background: rgba(11, 11, 11, 0.72);
   padding: 8px 15px;
   font-family: var(--ff-mono);
   font-size: 11px;
@@ -75,37 +174,51 @@
   text-transform: uppercase;
   color: var(--muted);
 }
+.doc-kicker .pulse-dot,
+.doc-kicker .pulse-dot-ember {
+  width: 5px;
+  height: 5px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+  animation: none;
+}
 
 .doc-title {
   margin-top: 24px;
   font-family: var(--ff-display);
   font-weight: 700;
-  /* smaller than the landing page's display sizes on purpose: that
-     page has one idea per screen, this one has an argument to get
-     through, and 68px of headline above 4000 words is a poster */
   font-size: clamp(33px, 4vw, 54px);
   line-height: 1.05;
   letter-spacing: -0.028em;
   text-wrap: balance;
+  color: var(--ink);
+}
+.doc-hub .doc-title {
+  max-width: 13em;
+  font-size: clamp(38px, 4.9vw, 68px);
+  line-height: 1.02;
 }
 .doc-title em {
   font-family: var(--ff-serif);
   font-style: italic;
   font-weight: 400;
   font-size: 1.04em;
-  color: var(--accent-text);
+  color: var(--accent-bright);
 }
 
 .doc-standfirst {
-  margin-top: 18px;
-  max-width: 46em;
+  margin-top: 20px;
+  max-width: 44em;
   font-size: clamp(16px, 1.35vw, 18.5px);
   line-height: 1.6;
   text-wrap: pretty;
   color: var(--muted);
 }
+.doc-hub .doc-standfirst {
+  max-width: 36em;
+}
 
-/* the byline row: mono, tracked out, hairline above and below */
+/* the byline row: mono, tracked out, between two fading hairlines */
 .doc-meta {
   display: flex;
   flex-wrap: wrap;
@@ -113,8 +226,9 @@
   gap: 10px 18px;
   margin-top: clamp(26px, 3.4vh, 34px);
   padding: 14px 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  background:
+    linear-gradient(to right, var(--hair-hi), var(--hair) 55%, rgba(255, 255, 255, 0)) top / 100% 1px no-repeat,
+    linear-gradient(to right, var(--hair-hi), var(--hair) 55%, rgba(255, 255, 255, 0)) bottom / 100% 1px no-repeat;
   font-family: var(--ff-mono);
   font-size: 11px;
   font-weight: 500;
@@ -122,18 +236,22 @@
   text-transform: uppercase;
   color: var(--subtle);
 }
+.doc-meta > span:first-child {
+  color: var(--muted);
+}
+/* the separators are the vision's diamond, small */
 .doc-meta-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 3px;
-  background: currentColor;
-  opacity: 0.5;
+  width: 4px;
+  height: 4px;
+  border: 1px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.7;
 }
 
 /* ---------- breadcrumbs ---------- */
 
 .crumbs {
-  margin-bottom: 22px;
+  margin-bottom: 26px;
   font-family: var(--ff-mono);
   font-size: 11px;
   letter-spacing: 0.1em;
@@ -160,12 +278,9 @@
 .crumbs a:hover {
   color: var(--ink);
 }
-/* 11px mono sets a 14px-tall link, which is a real miss on a phone.
-   The hit area is grown with a pseudo-element rather than with padding
-   so the crumb row does not move a pixel — padding here would push the
-   whole document down and change the space under the nav. Inline links
-   inside a sentence are left alone: WCAG 2.5.8 exempts them, and
-   padding them would break the line rhythm of the prose. */
+/* 11px mono sets a 14px-tall link, which is a real miss on a phone. The
+   hit area is grown with a pseudo-element rather than with padding so
+   the crumb row does not move a pixel. */
 .crumbs a::after {
   content: "";
   position: absolute;
@@ -176,24 +291,17 @@
 }
 
 /* ---------- prose ----------
-   The measure is set on .doc-body; everything here is rhythm. */
+   The measure is set on .doc-body; everything here is rhythm.
 
-/* A NOTE ON THE CLAMPS BELOW.
-   Every size here is clamp(min, vw, max), and on a phone the vw term is
-   tiny — 1.15vw of 390px is 4.5px — so the MINIMUM is what a phone
-   actually gets. The minimum is therefore the mobile size, not a panic
-   floor, and it is set to what is comfortable to read at arm's length:
-   16.5px for body copy, ~15px for secondary text. Under 16px body text
-   is where a phone reader starts pinching to zoom, and these are pages
-   people read for four minutes at a time. */
+   Every size is clamp(min, vw, max), and on a phone the vw term is tiny,
+   so the MINIMUM is what a phone actually gets: 16.5px for body copy,
+   about 15px for secondary text. These are pages people read for four
+   minutes at a time. */
 
 .prose {
-  /* the air under the byline rule. It lives here rather than on the
-     body's first block because that block varies — an answer box on a
-     guide, a paragraph on a term page — and the gap should not. */
   margin-top: clamp(30px, 4vh, 42px);
   font-size: clamp(16.5px, 1.15vw, 17px);
-  line-height: 1.72;
+  line-height: 1.75;
   color: var(--muted);
   text-wrap: pretty;
 }
@@ -210,12 +318,28 @@
   letter-spacing: -0.022em;
   line-height: 1.18;
   text-wrap: balance;
-  scroll-margin-top: 104px; /* the fixed nav, when you land on an anchor */
+  scroll-margin-top: 104px;
 }
+/* A section opens on a hairline that fades out to the right, with a
+   hollow diamond on it: the FAQ's line of time, laid flat. */
 .prose h2 {
-  margin-top: 2.1em;
-  font-size: clamp(23px, 2vw, 30px);
+  margin-top: 2.3em;
+  padding-top: 1.15em;
+  font-size: clamp(24px, 2.05vw, 31px);
   font-weight: 700;
+  background: linear-gradient(to right, var(--hair-hi), var(--hair) 40%, rgba(255, 255, 255, 0) 85%) top left / 100% 1px
+    no-repeat;
+}
+.prose h2::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -4px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: var(--canvas);
+  transform: rotate(45deg);
 }
 .prose h3 {
   margin-top: 1.9em;
@@ -227,16 +351,15 @@
   font-size: clamp(16px, 1.25vw, 17.5px);
   font-weight: 600;
 }
-/* the first heading of a body should not push off the meta row */
 .prose > :first-child {
   margin-top: 0;
 }
 
-/* the anchor: a hairline # that only exists once you are near it */
+/* the anchor: a # that only exists once you are near it */
 .prose .anchor {
   position: absolute;
-  left: -0.85em;
-  color: var(--accent-text);
+  left: -0.95em;
+  color: var(--subtle);
   opacity: 0;
   text-decoration: none;
   transition: opacity 0.2s var(--ease-v);
@@ -245,7 +368,7 @@
   .prose h2:hover .anchor,
   .prose h3:hover .anchor,
   .prose h4:hover .anchor {
-    opacity: 0.55;
+    opacity: 1;
   }
 }
 .prose .anchor:focus-visible {
@@ -264,96 +387,147 @@
 .prose em {
   font-style: italic;
 }
-.prose a {
-  color: var(--accent-text);
+/* links are the light in the text: white, on an underline that brightens */
+.prose a,
+.answer-a a,
+.term-def a {
+  color: var(--accent-bright);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent-text) 34%, transparent);
-  text-underline-offset: 3px;
+  text-decoration-color: rgba(255, 255, 255, 0.28);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3.5px;
   transition: text-decoration-color 0.25s var(--ease-v);
 }
-.prose a:hover {
-  text-decoration-color: currentColor;
+.prose a:hover,
+.answer-a a:hover,
+.term-def a:hover {
+  text-decoration-color: #fff;
 }
 
 .prose code {
   font-family: var(--ff-mono);
-  font-size: 0.88em;
-  /* an inline code span is usually a contract address here, and those
-     break anywhere rather than pushing the column open */
+  font-size: 0.86em;
   word-break: break-word;
-  padding: 0.15em 0.4em;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  padding: 0.14em 0.42em;
+  border: 1px solid var(--hair);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
   color: var(--ink);
 }
 
 .prose ul,
 .prose ol {
-  padding-left: 1.35em;
+  padding-left: 1.4em;
 }
 .prose li + li {
-  margin-top: 0.5em;
+  margin-top: 0.55em;
 }
 .prose ul > li {
   list-style: none;
   position: relative;
 }
+/* the bullet is a small star */
 .prose ul > li::before {
   content: "";
   position: absolute;
-  left: -1em;
-  top: 0.72em;
-  width: 5px;
-  height: 1px;
-  background: var(--subtle);
+  left: -1.05em;
+  top: 0.74em;
+  width: 4px;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.6);
+  transform: rotate(45deg);
 }
 .prose ol > li {
   list-style: decimal;
 }
 .prose ol > li::marker {
   font-family: var(--ff-mono);
-  font-size: 0.85em;
+  font-size: 0.82em;
   color: var(--subtle);
 }
 
 /* ---------- the answer box ----------
    The single most-lifted element on the page, so it is the first thing
-   under the title and it is set large. Not a panel: a rule down the
-   left and the accent on the question. */
+   under the title, set large, and lit: a panel with moonlight in its
+   corner and the edge of an orbit running through it. */
 
 .answer-box {
+  position: relative;
+  overflow: hidden;
   margin-top: 2em;
-  padding-left: clamp(18px, 2.4vw, 26px);
-  border-left: 2px solid var(--accent);
+  padding: clamp(22px, 2.6vw, 30px) clamp(20px, 2.8vw, 32px) clamp(24px, 2.8vw, 32px);
+  border: 1px solid var(--hair-mid);
+  border-radius: 20px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0) 55%),
+    var(--panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.answer-box::after {
+  content: "";
+  position: absolute;
+  right: -150px;
+  top: -210px;
+  width: 340px;
+  height: 340px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 50%;
+  pointer-events: none;
 }
 .answer-q {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-family: var(--ff-mono);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1.6;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--accent-text);
-}
-.answer-a {
-  margin-top: 12px;
-  font-size: clamp(17px, 1.45vw, 19.5px);
-  line-height: 1.6;
   color: var(--ink);
 }
+.answer-q::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  transform: rotate(45deg);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7), 0 0 22px rgba(255, 255, 255, 0.25);
+}
+.answer-a {
+  position: relative;
+  margin-top: 14px;
+  font-size: clamp(17px, 1.45vw, 19.5px);
+  line-height: 1.62;
+  color: var(--ink);
+}
+.prose .answer-a {
+  margin-top: 14px;
+}
 .answer-a strong {
-  font-weight: 500;
+  font-weight: 600;
+  color: #fff;
 }
 
 /* ---------- key takeaways ----------
-   Hairline top and bottom, mono label, and the list set tight. */
+   An eyebrow on a fading hairline, and the list set tight on small
+   hollow diamonds. */
 
 .takeaways {
   margin-top: 2.4em;
-  padding: clamp(20px, 2.6vh, 26px) 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  padding: clamp(20px, 2.6vh, 26px) 0 clamp(22px, 2.8vh, 28px);
+  background: linear-gradient(to right, var(--hair-mid), var(--hair) 50%, rgba(255, 255, 255, 0)) bottom / 100% 1px
+    no-repeat;
 }
-.takeaways-title {
+.takeaways-title,
+.rail-title,
+.doc-foot h2,
+.hub-group-title {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   font-family: var(--ff-mono);
   font-size: 10.5px;
   font-weight: 500;
@@ -361,71 +535,104 @@
   text-transform: uppercase;
   color: var(--subtle);
 }
-/* Same specificity story as .steps — scoped rather than shouted, so the
-   !important these two rules used to carry can go. */
+.takeaways-title::after,
+.doc-foot h2::after,
+.hub-group-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, var(--hair-hi), rgba(255, 255, 255, 0));
+}
 .prose .takeaways ul,
 .takeaways ul {
-  margin-top: 14px;
-  padding-left: 1.1em;
+  margin-top: 16px;
+  padding-left: 1.5em;
 }
 .takeaways li {
-  font-size: clamp(15.5px, 1.05vw, 15.5px);
+  font-size: 15.5px;
   line-height: 1.6;
 }
 .prose .takeaways ul > li::before,
 .takeaways li::before {
-  background: var(--accent);
-  width: 7px;
+  left: -1.4em;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: transparent;
 }
 
 /* ---------- callouts ----------
-   A rule in the variant's colour, and nothing else. */
+   A small panel tinted by its variant: moonlight for a tip, the vision's
+   cool grey for information and its warm stone for a warning. */
 
 .callout {
+  --c: rgba(255, 255, 255, 0.7);
+  --c-text: var(--ink);
   margin-top: 1.9em;
-  padding-left: clamp(16px, 2vw, 22px);
-  border-left: 2px solid var(--border);
-  font-size: 0.96em;
+  padding: 18px clamp(18px, 2.2vw, 24px) 19px;
+  border: 1px solid color-mix(in srgb, var(--c) 24%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--c) 4.5%, var(--panel));
+  font-size: 0.95em;
+  line-height: 1.68;
 }
 .callout-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
   font-family: var(--ff-mono);
   font-size: 10.5px;
   font-weight: 500;
   letter-spacing: 0.15em;
   text-transform: uppercase;
-  margin-bottom: 8px;
+  color: var(--c-text);
+}
+.callout-title::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--c);
+  transform: rotate(45deg);
+}
+.prose .callout > p + p {
+  margin-top: 0;
 }
 .callout-info {
-  border-left-color: var(--usdc);
-}
-.callout-info .callout-title {
-  color: var(--usdc-text);
+  --c: var(--usdc);
+  --c-text: var(--usdc-text);
 }
 .callout-tip,
 .callout-success {
-  border-left-color: var(--accent);
+  --c: rgba(255, 255, 255, 0.75);
+  --c-text: var(--ink);
 }
-.callout-tip .callout-title,
-.callout-success .callout-title {
-  color: var(--accent-text);
+.callout-tip .callout-title::before,
+.callout-success .callout-title::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.6);
 }
 .callout-warning {
-  border-left-color: var(--ember);
-}
-.callout-warning .callout-title {
-  color: var(--ember-text);
+  --c: var(--ember);
+  --c-text: var(--ember-text);
 }
 
 /* ---------- tables ----------
-   Mono headers, hairline rows, and a horizontal scroll of its own so a
-   six-column comparison never pushes the page sideways. */
+   An instrument panel: hairline frame, a lit header band, mono labels,
+   and a horizontal scroll of its own so a wide comparison never pushes
+   the page sideways. */
 
 .table-wrap {
+  --tbl: #050505;
   margin-top: 1.9em;
-  overflow-x: auto;
-  /* the column is 68ch; a table is allowed the full width of the grid
-     cell, which is what makes a comparison legible */
   width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--hair-mid);
+  border-radius: 16px;
+  background: var(--tbl);
 }
 .table-wrap table {
   width: 100%;
@@ -436,7 +643,7 @@
 .table-wrap caption {
   caption-side: top;
   text-align: left;
-  padding-bottom: 12px;
+  padding: 16px 20px 14px;
   font-family: var(--ff-mono);
   font-size: 10.5px;
   font-weight: 500;
@@ -446,94 +653,89 @@
 }
 .table-wrap th {
   text-align: left;
-  padding: 0 18px 11px 0;
-  border-bottom: 1px solid var(--ink);
+  padding: 13px 18px 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair-mid);
   font-family: var(--ff-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink);
   white-space: nowrap;
 }
+/* no caption, no rule above the header: the frame is the rule */
+.table-wrap table:not(:has(caption)) th {
+  border-top: 0;
+}
 .table-wrap td {
-  padding: 13px 18px 13px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--hair);
   vertical-align: top;
   color: var(--muted);
 }
+.table-wrap th:first-child,
+.table-wrap td:first-child {
+  padding-left: 20px;
+}
+.table-wrap th:last-child,
+.table-wrap td:last-child {
+  padding-right: 20px;
+}
 .table-wrap td:first-child {
   color: var(--ink);
+  font-weight: 500;
 }
 .table-wrap tr:last-child td {
   border-bottom: 0;
 }
+.table-wrap tbody tr {
+  transition: background-color 0.2s var(--ease-v);
+}
+.table-wrap tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+.table-wrap code {
+  white-space: nowrap;
+}
 
-/* On a phone, a table has to be allowed to be wider than the phone.
-   `width: 100%` alone does not overflow — it SQUASHES, and a
-   three-column comparison crammed into 350px gives every cell about
-   70px, which wraps the prose to one word a line and is unreadable in a
-   way that looks deliberate. Floors on the cells mean the table asks for
-   the width it needs and the wrapper scrolls when it cannot have it.
-   Narrow two-column tables still fit and never scroll. */
+/* On a phone a table has to be allowed to be wider than the phone.
+   `width: 100%` alone SQUASHES, so the cells get floors and the wrapper
+   scrolls when it cannot give them the room.
+
+   And the scroll has to announce itself. The two cover gradients are
+   painted `local` so they travel with the content; the two shades are
+   painted `scroll` so they stay pinned to the box. A shade only shows
+   once its cover has slid away, which is exactly when there is more
+   table in that direction. No measuring and no JS. */
 @media (max-width: 720px) {
   .table-wrap th,
   .table-wrap td {
     min-width: 8.5em;
   }
-  /* the label column is short by nature — "Rate", "Best for" */
   .table-wrap th:first-child,
   .table-wrap td:first-child {
     min-width: 6.5em;
   }
   .table-wrap th {
-    /* nowrap plus a floor would force a two-word header to set the
-       column width for the whole table */
     white-space: normal;
   }
-
-  /* And say so. A table that scrolls but does not look like it is a
-     table whose last three columns nobody reads.
-
-     Only three of the twenty-five tables in the corpus are wider than
-     three columns, so this is the whole treatment they get — a stacked
-     card mode for three tables would be more machinery than the problem
-     deserves. But the edge has to announce itself.
-
-     The two cover gradients are painted `local` so they travel with the
-     content; the two shadows are painted `scroll` so they stay pinned to
-     the box. A shadow is therefore only visible once its cover has slid
-     away — which is exactly when there is more table in that direction.
-     No measuring, no JS, and it is correct at every scroll position. */
   .table-wrap {
     background:
-      linear-gradient(to right, var(--canvas) 42%, transparent) 0 0 / 44px 100% no-repeat local,
-      linear-gradient(to left, var(--canvas) 42%, transparent) 100% 0 / 44px 100% no-repeat local,
-      radial-gradient(
-          farthest-side at 0 50%,
-          color-mix(in srgb, var(--ink) 30%, transparent),
-          transparent
-        )
-        0 0 / 22px 100% no-repeat scroll,
-      radial-gradient(
-          farthest-side at 100% 50%,
-          color-mix(in srgb, var(--ink) 30%, transparent),
-          transparent
-        )
-        100% 0 / 22px 100% no-repeat scroll;
+      linear-gradient(to right, var(--tbl) 42%, rgba(5, 5, 5, 0)) 0 0 / 44px 100% no-repeat local,
+      linear-gradient(to left, var(--tbl) 42%, rgba(5, 5, 5, 0)) 100% 0 / 44px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0)) 0 0 / 18px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0)) 100% 0 / 18px 100%
+        no-repeat scroll,
+      var(--tbl);
   }
 }
 
 /* ---------- steps ----------
-   The numeral is the ornament — mono, tracked out, in the subtle grey,
-   sitting in the margin the way the beat numbers do on the landing
-   page's mechanism cards. */
+   The beats on a line of time: a hollow diamond for each, the numeral in
+   mono beside it, and the hairline that joins them. */
 
-/* Scoped through .prose. `.prose ol > li { list-style: decimal }` is a
-   more specific selector than a bare `.steps`, so the browser drew its
-   own "1." next to the counter's "01" — every step numbered twice — and
-   `.prose ol { padding-left }` pushed the whole list off the rule that
-   is supposed to connect the beats. */
 .prose .steps,
 .steps {
   margin-top: 1.9em;
@@ -546,33 +748,39 @@
   position: relative;
   list-style: none;
   counter-increment: step;
-  padding-left: clamp(38px, 4vw, 52px);
-  padding-bottom: clamp(20px, 2.4vh, 26px);
+  padding-left: clamp(40px, 4vw, 52px);
+  padding-bottom: clamp(22px, 2.6vh, 28px);
 }
 .prose .steps > li + li {
-  /* the beats own their spacing through padding-bottom */
   margin-top: 0;
 }
+/* the diamond, on the line */
+.prose .steps > li::before,
 .steps > li::before {
-  content: counter(step, decimal-leading-zero);
-  position: absolute;
-  left: 0;
-  top: 0.1em;
-  font-family: var(--ff-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  color: var(--accent-text);
-}
-.steps > li::after {
-  /* the rule runs down the gutter, connecting the beats */
   content: "";
   position: absolute;
-  left: 7px;
-  top: 2em;
-  bottom: 0.4em;
+  left: 3px;
+  top: 0.55em;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--node);
+  background: var(--canvas);
+  transform: rotate(45deg);
+  z-index: 1;
+}
+.prose .steps > li:first-child::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.6);
+}
+.steps > li::after {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 1.2em;
+  bottom: -0.3em;
   width: 1px;
-  background: var(--border);
+  background: linear-gradient(to bottom, var(--hair-hi), var(--hair));
 }
 .steps > li:last-child {
   padding-bottom: 0;
@@ -584,57 +792,135 @@
   font-weight: 500;
   color: var(--ink);
 }
-.step-title + p {
+/* the numeral leads the title, in the landing page's Q.01 voice */
+.step-title::before {
+  content: counter(step, decimal-leading-zero);
+  margin-right: 12px;
+  font-family: var(--ff-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--subtle);
+  vertical-align: 1px;
+}
+.prose .step-title + p {
   margin-top: 6px;
 }
 
 /* ---------- the in-article FAQ ----------
-   The same hairline rows as the landing page's, but open. Downstairs
-   the accordion exists because twelve questions are a wall between you
-   and the footer; here the questions ARE the page, and a reader who
-   scrolled this far has already decided to read. */
+   The landing page's questions, open: a hairline of time down the left,
+   a hollow diamond on it for each question, and the Q.01 numbering. */
 
 .doc-faq {
+  position: relative;
   margin-top: 2.4em;
-  border-top: 1px solid var(--border);
+  padding-left: 30px;
+  counter-reset: faq;
+}
+.doc-faq::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0),
+    rgba(255, 255, 255, 0.22) 6%,
+    rgba(255, 255, 255, 0.22) 94%,
+    rgba(255, 255, 255, 0)
+  );
 }
 .doc-faq-item {
+  position: relative;
+  counter-increment: faq;
   padding: clamp(18px, 2.2vh, 22px) 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hair);
 }
-/* Scoped through .prose deliberately. The question is an <h3>, so the
-   bare `.doc-faq-q` lost to `.prose h3` on specificity and the rows
-   inherited a section heading's size and its 1.9em top margin — which
-   is a section's worth of air inside a list row. */
+.prose .doc-faq > * + * {
+  margin-top: 0;
+}
+.doc-faq-item::before {
+  content: "";
+  position: absolute;
+  left: -30px;
+  top: calc(clamp(18px, 2.2vh, 22px) + 0.42em);
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--node);
+  background: var(--canvas);
+  transform: rotate(45deg);
+  transition: background 0.3s var(--ease-v), border-color 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.doc-faq-item:hover::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7), 0 0 24px rgba(255, 255, 255, 0.25);
+}
 .prose .doc-faq-q,
 .doc-faq-q {
+  position: relative;
   margin-top: 0;
+  padding-left: 52px;
   font-family: var(--ff-display);
   font-size: clamp(17px, 1.3vw, 18px);
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.38;
   letter-spacing: -0.015em;
   color: var(--ink);
+  background: none;
   scroll-margin-top: 104px;
+}
+.prose .doc-faq-q::before,
+.doc-faq-q::before {
+  content: "Q." counter(faq, decimal-leading-zero);
+  position: absolute;
+  left: 0;
+  top: 0.42em;
+  width: auto;
+  height: auto;
+  border: 0;
+  background: none;
+  transform: none;
+  font-family: var(--ff-mono);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  color: var(--subtle);
 }
 .doc-faq-a {
   margin-top: 9px;
-  font-size: clamp(15.5px, 1.05vw, 15.5px);
-  line-height: 1.65;
+  padding-left: 52px;
+  font-size: 15.5px;
+  line-height: 1.68;
   color: var(--muted);
+}
+.prose .doc-faq-a {
+  margin-top: 9px;
 }
 
 /* ---------- quotes and code ---------- */
 
 .prose blockquote {
+  position: relative;
   margin-top: 1.9em;
-  padding-left: clamp(16px, 2vw, 22px);
-  border-left: 2px solid var(--border);
+  padding-left: clamp(20px, 2.4vw, 26px);
   font-family: var(--ff-serif);
   font-style: italic;
-  font-size: 1.12em;
+  font-size: 1.16em;
   line-height: 1.5;
   color: var(--ink);
+}
+.prose blockquote::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.2em;
+  bottom: 0.2em;
+  width: 1px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.08));
 }
 .prose blockquote cite {
   display: block;
@@ -651,22 +937,24 @@
   margin-top: 1.9em;
   overflow-x: auto;
   padding: clamp(16px, 2vw, 22px);
-  border: 1px solid var(--border);
+  border: 1px solid var(--hair-mid);
   border-radius: 14px;
-  background: var(--surface);
+  background: var(--panel);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--ink);
 }
 .prose pre code {
   padding: 0;
+  border: 0;
   background: none;
   font-size: inherit;
   word-break: normal;
 }
 
 /* ---------- the rail ----------
-   A margin note. It holds itself at reading height and never gets a
-   border, a background, or a heading bigger than the label it is. */
+   A margin note on a hairline. It holds itself at reading height and
+   never gets a panel of its own. */
 
 .rail {
   display: none;
@@ -675,172 +963,242 @@
   .rail {
     display: block;
     position: sticky;
-    top: 108px;
+    top: 112px;
     align-self: start;
     max-height: calc(100vh - 148px);
     overflow-y: auto;
-    /* the scrollbar, when the contents are long, should not draw a
-       second rule beside the one the list already has */
     scrollbar-width: none;
   }
   .rail::-webkit-scrollbar {
     display: none;
   }
 }
-.rail-title {
-  font-family: var(--ff-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--subtle);
-}
 .rail ul {
-  margin-top: 14px;
-  border-left: 1px solid var(--border);
+  position: relative;
+  margin-top: 16px;
   list-style: none;
 }
+.rail ul::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(to bottom, var(--hair-hi), var(--hair) 70%, rgba(255, 255, 255, 0));
+}
 .rail li a {
+  position: relative;
   display: block;
-  padding: 7px 0 7px 16px;
-  margin-left: -1px;
-  border-left: 1px solid transparent;
+  padding: 7px 0 7px 18px;
   font-size: 13px;
   line-height: 1.45;
   color: var(--subtle);
-  transition: color 0.25s var(--ease-v), border-color 0.25s var(--ease-v);
+  transition: color 0.25s var(--ease-v);
+}
+/* the node lights on the line beside the heading you are pointing at */
+.rail li a::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 13px;
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  transform: rotate(45deg) scale(0.4);
+  opacity: 0;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.7);
+  transition: opacity 0.25s var(--ease-v), transform 0.3s var(--ease-v);
 }
 .rail li a:hover {
   color: var(--ink);
-  border-left-color: var(--accent);
+}
+.rail li a:hover::before {
+  opacity: 1;
+  transform: rotate(45deg) scale(1);
 }
 .rail .rail-l3 a {
-  padding-left: 28px;
+  padding-left: 30px;
   font-size: 12.5px;
 }
 
 /* ---------- the foot of a document: related, sources ---------- */
 
 .doc-foot {
-  margin-top: clamp(52px, 7vh, 80px);
-  padding-top: clamp(28px, 3.6vh, 38px);
-  border-top: 1px solid var(--border);
+  margin-top: clamp(56px, 7vh, 84px);
   display: grid;
-  gap: clamp(30px, 4vw, 48px);
+  gap: clamp(36px, 4vw, 56px);
 }
 @media (min-width: 760px) {
   .doc-foot.two-up {
     grid-template-columns: 1fr 1fr;
   }
 }
-.doc-foot h2 {
-  font-family: var(--ff-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--subtle);
-}
 .doc-foot ul {
-  margin-top: 15px;
+  margin-top: 8px;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+}
+.doc-foot li {
+  border-bottom: 1px solid var(--hair);
 }
 .doc-foot a {
   position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 13px 0;
   font-size: 15px;
   line-height: 1.45;
   color: var(--muted);
   transition: color 0.25s var(--ease-v);
 }
-.doc-foot a:hover {
-  color: var(--accent-text);
-}
-/* same hit-area treatment as the crumbs — the 10px list gap means this
-   grows the target to ~31px without two rows ever overlapping */
-.doc-foot a::after {
+/* a hollow diamond that lights, and an arrow that leans in */
+.doc-foot a::before {
   content: "";
-  position: absolute;
-  inset: -5px -4px;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--node);
+  transform: translateY(-1px) rotate(45deg);
+  transition: background 0.25s var(--ease-v), border-color 0.25s var(--ease-v);
+}
+.doc-foot a::after {
+  content: "\2192";
+  margin-left: auto;
+  padding-left: 10px;
+  font-family: var(--ff-mono);
+  font-size: 12px;
+  color: var(--subtle);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.25s var(--ease-v), transform 0.25s var(--ease-v);
+}
+.doc-foot a[target="_blank"]::after {
+  content: "\2197";
+}
+.doc-foot a:hover {
+  color: var(--ink);
+}
+.doc-foot a:hover::before {
+  background: #fff;
+  border-color: #fff;
+}
+.doc-foot a:hover::after {
+  opacity: 1;
+  transform: none;
 }
 
 /* the disclosure that closes every educational page */
 .doc-disclosure {
-  margin-top: clamp(34px, 4.4vh, 46px);
+  margin-top: clamp(40px, 5vh, 56px);
   padding-top: 18px;
-  border-top: 1px solid var(--border);
   max-width: 62em;
-  font-size: 13.5px;
-  line-height: 1.6;
+  background: linear-gradient(to right, var(--hair-mid), rgba(255, 255, 255, 0) 70%) top / 100% 1px no-repeat;
+  font-size: 13px;
+  line-height: 1.62;
   color: var(--subtle);
+}
+.doc-disclosure::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 10px;
+  vertical-align: middle;
+  border: 1px solid currentColor;
+  border-radius: 50%;
 }
 
 /* ============================================================
-   The hubs — /learn, /glossary, /compare
+   The hubs: /learn, /glossary, /compare
    ============================================================ */
 
 .hub-head {
-  max-width: 780px;
+  position: relative;
+  max-width: 760px;
 }
 
-/* ---- the index: rows, not a grid of cards ----
-   Twenty-four guides as tiles is a wall of identical rectangles you
-   scan rather than read. As rows the titles line up, which is what you
-   are actually comparing, and the whole hub fits in far less scroll. */
-
-/* the air between the hub's header and its first group */
 .hub-groups {
-  margin-top: clamp(44px, 6vh, 68px);
+  margin-top: clamp(64px, 9vh, 104px);
 }
 .hub-group + .hub-group {
-  margin-top: clamp(48px, 6vh, 70px);
+  margin-top: clamp(56px, 7vh, 84px);
 }
 .hub-group-title {
-  font-family: var(--ff-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--subtle);
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--ink);
+  color: var(--muted);
 }
 
+/* ---- the index: rows on a hairline of time ----
+   The landing page's question list, as an index. A faint vertical line
+   runs down the left, and every guide hangs a hollow diamond on it that
+   lights up when you point at the row. */
+
 .hub-list {
+  position: relative;
+  margin-top: 6px;
+  padding-left: 32px;
   list-style: none;
 }
+.hub-list::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 14px;
+  width: 1px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.14) 80%, rgba(255, 255, 255, 0));
+}
+.hub-list > li {
+  position: relative;
+}
 .hub-row {
+  --pad: clamp(18px, 2.2vh, 24px);
+  position: relative;
   display: block;
-  padding: clamp(18px, 2.2vh, 24px) 0;
-  border-bottom: 1px solid var(--border);
-  transition: background-color 0.3s var(--ease-v);
+  padding: var(--pad) 0;
+  border-bottom: 1px solid var(--hair);
+}
+.hub-row::before {
+  content: "";
+  position: absolute;
+  left: -32px;
+  top: calc(var(--pad) + 0.58em);
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--node);
+  background: var(--canvas);
+  transform: rotate(45deg);
+  transition: background 0.3s var(--ease-v), border-color 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.hub-row:hover::before,
+.hub-row:focus-visible::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7), 0 0 24px rgba(255, 255, 255, 0.25);
 }
 .hub-row-in {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: 10px clamp(20px, 3vw, 44px);
+  gap: 8px clamp(20px, 3vw, 44px);
 }
 .hub-row-title {
   font-family: var(--ff-display);
-  font-size: clamp(17px, 1.5vw, 20.5px);
+  font-size: clamp(17.5px, 1.5vw, 20.5px);
   font-weight: 600;
-  line-height: 1.28;
+  line-height: 1.3;
   letter-spacing: -0.018em;
-  color: var(--ink);
+  color: rgba(244, 244, 240, 0.86);
   text-wrap: balance;
   transition: color 0.25s var(--ease-v);
 }
 .hub-row:hover .hub-row-title {
-  color: var(--accent-text);
+  color: #fff;
 }
 .hub-row-desc {
   grid-column: 1;
-  margin-top: 7px;
-  max-width: 62ch;
-  font-size: clamp(15px, 1.05vw, 15px);
+  max-width: 64ch;
+  font-size: 15px;
   line-height: 1.6;
   text-wrap: pretty;
   color: var(--muted);
@@ -857,24 +1215,145 @@
   white-space: nowrap;
 }
 @media (max-width: 620px) {
+  .hub-list {
+    padding-left: 26px;
+  }
+  .hub-row::before {
+    left: -26px;
+  }
   .hub-row-meta {
     display: none;
   }
 }
 
-/* pillars get the accent marker, so the four pages that carry the
-   category are findable in a list of twenty-four */
-.hub-row[data-pillar="true"] .hub-row-meta {
-  color: var(--accent-text);
+/* ---- the cards: the pillars, and the two comparisons ----
+   Lifted out of the list on purpose: these are the pages that define
+   the category. A dark panel with moonlight in its corner and an orbit
+   crossing it, the diamond on top lit. */
+
+.hub-list-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 22px;
+  padding-left: 0;
+}
+.hub-list-cards::before {
+  display: none;
+}
+.hub-list-cards .hub-row {
+  --pad: clamp(24px, 2.4vw, 32px);
+  overflow: hidden;
+  height: 100%;
+  padding: var(--pad);
+  border: 1px solid var(--hair-mid);
+  border-radius: 22px;
+  background:
+    radial-gradient(110% 130% at 0% 0%, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 58%),
+    var(--panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.3s var(--ease-v), transform 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.hub-list-cards .hub-row:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  transform: translateY(-2px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 44px rgba(255, 255, 255, 0.04);
+}
+/* the orbit through the corner */
+.hub-list-cards .hub-row::after {
+  content: "";
+  position: absolute;
+  right: -110px;
+  top: -150px;
+  width: 280px;
+  height: 280px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 50%;
+  transition: border-color 0.3s var(--ease-v);
+  pointer-events: none;
+}
+.hub-list-cards .hub-row:hover::after {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+/* the diamond leads the meta line, inside the card */
+.hub-list-cards .hub-row::before {
+  left: var(--pad);
+  top: calc(var(--pad) + 2px);
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.6);
+}
+.hub-list-cards .hub-row-in {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 100%;
+}
+.hub-list-cards .hub-row-meta {
+  order: -1;
+  display: block;
+  margin-bottom: 18px;
+  padding-left: 20px;
+  line-height: 11px;
+  color: var(--muted);
+}
+.hub-list-cards .hub-row-title {
+  font-size: clamp(20px, 1.75vw, 24px);
+  line-height: 1.22;
+  color: var(--ink);
+}
+.hub-list-cards .hub-row-desc {
+  margin-top: 10px;
+}
+@media (max-width: 760px) {
+  .hub-list-cards {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
 }
 
-/* ---- the glossary index: a definition list, two columns ---- */
+/* The comparisons: no meta line, so the card opens on its title, and the
+   corner carries two orbits that cross instead of one. */
+.hub-list-versus .hub-row {
+  padding-top: calc(var(--pad) + 30px);
+  min-height: 220px;
+}
+.hub-list-versus .hub-row::before {
+  top: var(--pad);
+}
+/* two rings drawn as gradients on one box, so neither needs a border and
+   neither can paint over the other */
+.hub-list-versus .hub-row::after {
+  --ring: rgba(255, 255, 255, 0.075);
+  right: -64px;
+  top: -124px;
+  width: 330px;
+  height: 232px;
+  border: 0;
+  border-radius: 0;
+  background:
+    radial-gradient(circle 116px at 116px 116px, transparent 114.5px, var(--ring) 115px, var(--ring) 115.5px, transparent 116px),
+    radial-gradient(circle 116px at 214px 116px, transparent 114.5px, var(--ring) 115px, var(--ring) 115.5px, transparent 116px);
+}
+.hub-list-versus .hub-row:hover::after {
+  --ring: rgba(255, 255, 255, 0.15);
+}
+.hub-list-versus .hub-row-title {
+  font-size: clamp(22px, 2vw, 28px);
+}
+
+/* ---- the glossary index: two columns of terms on diamonds ---- */
 
 .glossary-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0 clamp(28px, 4vw, 56px);
-  border-top: 1px solid var(--ink);
+  gap: 0 clamp(28px, 4vw, 64px);
+  padding-top: 6px;
+  background: linear-gradient(to right, var(--hair-hi), var(--hair) 60%, rgba(255, 255, 255, 0)) top / 100% 1px no-repeat;
 }
 @media (min-width: 860px) {
   .glossary-grid {
@@ -882,23 +1361,39 @@
   }
 }
 .glossary-row {
+  position: relative;
   display: block;
-  padding: clamp(16px, 2vh, 20px) 0;
-  border-bottom: 1px solid var(--border);
+  padding: clamp(18px, 2.2vh, 22px) 0 clamp(18px, 2.2vh, 22px) 24px;
+  border-bottom: 1px solid var(--hair);
 }
-/* both are spans inside the row's anchor, so they need blockifying —
-   inline they run the term straight into its own definition */
+.glossary-row::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: calc(clamp(18px, 2.2vh, 22px) + 0.55em);
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--node);
+  transform: rotate(45deg);
+  transition: background 0.3s var(--ease-v), border-color 0.3s var(--ease-v), box-shadow 0.3s var(--ease-v);
+}
+.glossary-row:hover::before,
+.glossary-row:focus-visible::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7);
+}
 .glossary-term {
   display: block;
   font-family: var(--ff-display);
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.015em;
-  color: var(--ink);
+  color: rgba(244, 244, 240, 0.9);
   transition: color 0.25s var(--ease-v);
 }
 .glossary-row:hover .glossary-term {
-  color: var(--accent-text);
+  color: #fff;
 }
 .glossary-def {
   display: block;
@@ -909,61 +1404,122 @@
   color: var(--muted);
 }
 
-/* ---- the closing call, at the foot of a hub ---- */
+/* ---- the closing call, at the foot of a hub ----
+   Centred under an arc, the way the landing page closes: one line, and
+   the lit pill. */
 
 .hub-cta {
-  margin-top: clamp(56px, 8vh, 88px);
-  padding-top: clamp(30px, 4vh, 42px);
-  border-top: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+  margin-top: clamp(72px, 10vh, 112px);
+  padding: clamp(48px, 7vh, 72px) clamp(20px, 4vw, 48px) clamp(8px, 1vh, 12px);
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px clamp(24px, 4vw, 48px);
+  gap: 26px;
+  text-align: center;
+}
+/* the crown of a world, in hairline */
+.hub-cta::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  width: min(1100px, 180%);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  -webkit-mask-image: linear-gradient(to bottom, #000, transparent 160px);
+  mask-image: linear-gradient(to bottom, #000, transparent 160px);
+  pointer-events: none;
+}
+.hub-cta::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2.5px;
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  transform: translateX(-50%) rotate(45deg);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.8), 0 0 26px rgba(255, 255, 255, 0.3);
 }
 .hub-cta-text {
-  max-width: 44ch;
-  font-size: clamp(15px, 1.2vw, 16.5px);
-  line-height: 1.55;
-  text-wrap: pretty;
+  position: relative;
+  max-width: 40ch;
+  font-family: var(--ff-display);
+  font-size: clamp(19px, 1.7vw, 23px);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
   color: var(--muted);
 }
 .hub-cta-text strong {
   font-weight: 500;
   color: var(--ink);
 }
+.hub-cta > span {
+  justify-content: center;
+}
 
-/* The page's ghost button is drawn for the dark stage — light type on a
-   translucent white. On paper it is invisible, so this is the paper
-   twin: a hairline and the ink. */
+/* The landing page's ghost pill: a hairline and the ink, on a breath of
+   white. Its primary is the lit pill (vision.css). */
 .btn-outline {
-  border: 1px solid var(--border);
+  border: 1px solid rgba(250, 250, 248, 0.18);
   color: var(--ink);
-  background: var(--surface);
-  box-shadow: var(--shadow-float-sm);
+  background: rgba(250, 250, 248, 0.045);
 }
 .btn-outline:hover {
   transform: translateY(-2px);
-  border-color: var(--muted);
+  border-color: rgba(250, 250, 248, 0.4);
+  background: rgba(250, 250, 248, 0.08);
+}
+.hub-cta .btn {
+  padding: 15px 28px;
 }
 
 /* ---------- a glossary term page ----------
-   Short by nature — a definition, a few paragraphs, and the way back
-   into the guides. The definition itself is set at display size,
-   because on this page it is the headline's equal, not its footnote. */
+   Short by nature: a definition, a few paragraphs, and the way back
+   into the guides. The definition is set at display size in the serif,
+   lit from its left edge, because on this page it is the headline's
+   equal, not its footnote. */
 
 .term-def {
-  margin-top: 22px;
+  position: relative;
+  margin-top: 26px;
   max-width: 40em;
+  padding-left: clamp(18px, 2.2vw, 26px);
   font-family: var(--ff-serif);
   font-style: italic;
-  font-size: clamp(21px, 2.1vw, 28px);
+  font-size: clamp(22px, 2.15vw, 29px);
   line-height: 1.38;
   text-wrap: pretty;
   color: var(--ink);
 }
+.term-def::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.25em;
+  bottom: 0.25em;
+  width: 1px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.06));
+}
+.term-def::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 0.25em;
+  width: 7px;
+  height: 7px;
+  background: #fff;
+  transform: translateY(-50%) rotate(45deg);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7);
+}
 .term-aliases {
-  margin-top: 16px;
+  margin-top: 18px;
   font-family: var(--ff-mono);
   font-size: 11px;
   letter-spacing: 0.11em;

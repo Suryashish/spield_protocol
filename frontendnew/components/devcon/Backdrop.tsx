@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef } from "react";
 import { Moonlet } from "./Scene";
+import { useBakedFilter, useBakedSvg } from "./useBakedSvg";
 
 /**
  * The night behind the rest of the new vision, so the page below the hero
@@ -19,9 +20,9 @@ import { Moonlet } from "./Scene";
  *   Each is anchored to its section and given a depth; its parallax is
  *   measured from the moment its anchor point crosses the middle of the
  *   screen, so every object is exactly where it was placed when you are
- *   looking at it, and drifts as you scroll past. Objects that respond to
- *   the scroll (the time-line markers) read `--p`, which runs 0
- *   to 1 while the object crosses the screen.
+ *   looking at it, and drifts as you scroll past (on `translate`). Objects
+ *   that respond to the scroll (the time-line markers) read `--p`, which
+ *   runs 0 to 1 while the object crosses the screen.
  */
 
 type Kind = "orb" | "moon" | "line" | "glint" | "band" | "eclipse";
@@ -115,12 +116,21 @@ export default function Backdrop() {
       raf = 0;
       const vh = innerHeight;
       const mid = scrollY + vh / 2;
+      /* Safari: the parallax goes on `translate`, not a custom property,
+         and `--p` is written only where it is read (the time lines).
+         WebKit cannot tell what a changed custom property affects, so it
+         repaints the element, and a repainted world re-runs its rock
+         filter on the CPU every frame. A `translate` change on a
+         composited layer is recomposited without a repaint. */
       items.forEach((el, i) => {
         const delta = mid - tops[i];
         if (Math.abs(delta) > vh * 2) return;
-        if (!reduce) el.style.setProperty("--ty", `${(delta * SPECS[i].depth).toFixed(1)}px`);
-        const p = Math.min(1, Math.max(0, (delta + vh * 0.6) / (vh * 1.2)));
-        el.style.setProperty("--p", reduce ? "1" : p.toFixed(3));
+        const spec = SPECS[i];
+        if (!reduce && spec.depth) el.style.translate = `0 ${(delta * spec.depth).toFixed(1)}px`;
+        if (spec.kind === "line") {
+          const p = Math.min(1, Math.max(0, (delta + vh * 0.6) / (vh * 1.2)));
+          el.style.setProperty("--p", reduce ? "1" : p.toFixed(3));
+        }
       });
     };
     const onScroll = () => {
@@ -150,7 +160,7 @@ export default function Backdrop() {
             className={`vb-item vb-${s.kind} ${s.className ?? ""}`.trim()}
             style={{ left: s.x, width: s.w }}
           >
-            <Asset spec={s} />
+            <Asset spec={s} order={i} />
           </div>
         ))}
       </div>
@@ -158,10 +168,10 @@ export default function Backdrop() {
   );
 }
 
-function Asset({ spec }: { spec: Spec }) {
+function Asset({ spec, order }: { spec: Spec; order: number }) {
   switch (spec.kind) {
     case "orb":
-      return <Orb light={spec.light ?? 0} />;
+      return <Orb light={spec.light ?? 0} bakeAfter={3600 + order * 250} crown={spec.className === "vb-crown"} />;
     case "moon":
       return <Moonlet depth={0} className="vb-moonlet" />;
     case "line":
@@ -182,16 +192,54 @@ function Asset({ spec }: { spec: Spec }) {
 
 /* ---------- a world, lit from one side ---------- */
 
-function Orb({ light }: { light: number }) {
+/* The closing world shows only its crown: `.vb-crown` fades it out
+   `9vw + 160px` below the top of its 130vw box. In the SVG's units that is
+   the band from the top down to here, plus a margin; across the middle,
+   the 100vw of it that is on screen. */
+function crownRegion(): [number, number, number, number] {
+  const vw = window.innerWidth || 1440;
+  const perPx = 1160 / (1.3 * vw);
+  const bottom = -80 + (0.09 * vw + 160) * perPx + 12;
+  const side = -80 + 0.15 * 1160 - 12;
+  return [side, -80, 1160 - 2 * (side + 80), bottom + 80];
+}
+
+function Orb({ light, bakeAfter, crown }: { light: number; bakeAfter: number; crown: boolean }) {
   const id = useId().replace(/:/g, "");
+  /* Drawn once to a bitmap when the page is idle, staggered so the worlds
+     never bake together: Safari re-runs the rock filter and the three masks
+     on the CPU for every tile it paints (useBakedSvg.ts). The whole world
+     if it fits a canvas on this screen, otherwise just its rock. */
+  const ref = useRef<SVGSVGElement>(null);
+  useBakedSvg(ref, { after: bakeAfter, font: false, region: crown ? crownRegion : [-80, -80, 1160, 1160] });
+  useBakedFilter(ref, { after: bakeAfter + 300 });
   const a = (light * Math.PI) / 180;
   /* the lit point on the limb, and the glow centred just beyond it */
   const lx = 500 + Math.cos(a) * 520;
   const ly = 500 + Math.sin(a) * 520;
+  /* The rock is only computed where it can show. The lit-side mask below
+     is fully transparent beyond 560 units of the lit point, so the filter
+     region is that circle's box, not the whole 1000-unit square. Same
+     pixels, roughly half the work, which matters because Safari runs this
+     filter on the CPU whenever the world is repainted. */
+  const f = {
+    x: Math.max(0, Math.floor(lx - 560)),
+    y: Math.max(0, Math.floor(ly - 560)),
+    x2: Math.min(1000, Math.ceil(lx + 560)),
+    y2: Math.min(1000, Math.ceil(ly + 560)),
+  };
   return (
-    <svg className="vb-orb-svg" viewBox="-80 -80 1160 1160">
+    <svg ref={ref} className="vb-orb-svg" viewBox="-80 -80 1160 1160">
       <defs>
-        <filter id={`${id}r`} x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB">
+        <filter
+          id={`${id}r`}
+          filterUnits="userSpaceOnUse"
+          x={f.x}
+          y={f.y}
+          width={f.x2 - f.x}
+          height={f.y2 - f.y}
+          colorInterpolationFilters="sRGB"
+        >
           <feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="4" seed="5" />
           <feDiffuseLighting surfaceScale="3" diffuseConstant="1.2" lightingColor="#fff">
             <feDistantLight azimuth={light} elevation="35" />
@@ -227,7 +275,14 @@ function Orb({ light }: { light: number }) {
       <circle cx="500" cy="500" r="560" fill={`url(#${id}h)`} mask={`url(#${id}hm)`} />
       <g mask={`url(#${id}f)`}>
         <circle cx="500" cy="500" r="500" fill="#000" />
-        <rect width="1000" height="1000" filter={`url(#${id}r)`} mask={`url(#${id}m)`} opacity="0.55" />
+        <rect
+          width="1000"
+          height="1000"
+          filter={`url(#${id}r)`}
+          mask={`url(#${id}m)`}
+          opacity="0.55"
+          data-bake={`${f.x} ${f.y} ${f.x2 - f.x} ${f.y2 - f.y}`}
+        />
       </g>
     </svg>
   );

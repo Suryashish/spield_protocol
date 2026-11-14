@@ -34,18 +34,24 @@ export default function VisionHero() {
     const hero = heroRef.current;
     if (!hero) return;
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      hero.style.setProperty("--p", "1");
+      hero.querySelectorAll<HTMLElement>(".vh-lines, .vh-axis-marker, .vh-flare-bloom").forEach((el) => el.style.setProperty("--p", "1"));
       return;
     }
     const layers = Array.from(hero.querySelectorAll<HTMLElement>("[data-depth]"), (el) => ({
       el,
       depth: Number(el.dataset.depth),
     }));
+    /* `--p` goes only on the small pieces that read it, never on the hero
+       itself. In Safari a custom property changed on an ancestor repaints
+       everything under it, and under the hero are the stone headline and
+       the world's rock: SVG filters WebKit re-runs on the CPU per repaint. */
+    const readers = Array.from(hero.querySelectorAll<HTMLElement>(".vh-lines, .vh-axis-marker, .vh-flare-bloom"));
     let raf = 0;
     const apply = () => {
       raf = 0;
       const y = Math.min(scrollY, innerHeight * 1.2);
-      hero.style.setProperty("--p", Math.min(1, y / (innerHeight * 0.8)).toFixed(3));
+      const p = Math.min(1, y / (innerHeight * 0.8)).toFixed(3);
+      for (const el of readers) el.style.setProperty("--p", p);
       for (const { el, depth } of layers) {
         el.style.transform = `translate3d(0, ${(y * depth).toFixed(1)}px, 0)`;
       }

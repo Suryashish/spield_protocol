@@ -41,7 +41,7 @@ export default function GlossaryHub() {
           ),
         }}
       />
-      <Doc wide>
+      <Doc wide ornament="constellation">
         <Crumbs trail={[{ name: "Home", href: "/" }, { name: "Glossary" }]} />
 
         <header className="hub-head">
@@ -69,7 +69,7 @@ export default function GlossaryHub() {
             A definition tells you what a thing is. The guides tell you{" "}
             <strong>when it matters</strong> and what it costs to get wrong.
           </p>
-          <Link className="btn btn-outline" href="/learn">
+          <Link className="btn btn-primary" href="/learn">
             Read the guides
           </Link>
         </div>

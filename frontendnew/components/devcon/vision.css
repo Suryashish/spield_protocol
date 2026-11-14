@@ -37,6 +37,13 @@
   --footer-glow-soft: rgba(255, 255, 255, 0.025);
 }
 
+/* a filtered SVG once it has been drawn to a bitmap (useBakedSvg.ts): the
+   live content stays in the DOM but is no longer painted */
+svg[data-baked] > :not(.svg-baked):not(.svg-keep):not(defs),
+svg:not([data-baked]) > .svg-keep {
+  display: none;
+}
+
 /* the only control that cannot apply here: the vision is night only */
 [data-edition="devcon"] .theme-toggle {
   display: none;
@@ -251,6 +258,9 @@
   border-radius: 50%;
   background: radial-gradient(closest-side, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0));
   opacity: calc(0.45 + var(--p, 0) * 0.55);
+  /* its own layer: it brightens every scroll frame, and without one each
+     change repaints the world's crown under it (see VisionHero) */
+  will-change: opacity;
 }
 
 /* ---- the sky: meta line, wordmark, star ---- */
@@ -328,6 +338,9 @@
   transform: translateX(-50%);
   overflow: visible;
   pointer-events: none;
+  /* its own layer: the satellite moves every scroll frame, and sharing a
+     layer with the world would repaint the world's rock with it */
+  will-change: transform;
 }
 .vh-orbit-path {
   fill: none;
@@ -434,6 +447,10 @@
   transform: translateX(-50%);
   overflow: visible;
   pointer-events: none;
+  /* Rasterised once into a layer of its own and left alone. Safari runs the
+     rock filter on the CPU for the whole crown on every repaint, so nothing
+     that moves (orbit, dust, flare) may share a layer with it. */
+  will-change: transform;
 }
 .vp-dust {
   position: absolute;
@@ -797,6 +814,9 @@
   left: 50%;
   width: 40px;
   margin-left: -20px;
+  /* its own layer: it is redrawn every frame (the falling drops, the pour),
+     and in Safari that must not repaint the sections around it */
+  will-change: transform;
   /* out from behind the core's glow, and away across the top of the stream */
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 56px, #000 72%, transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 56px, #000 72%, transparent 100%);
@@ -905,11 +925,12 @@
   overflow: hidden;
   pointer-events: none;
 }
+/* the parallax offset is the `translate` property, set by Backdrop.tsx */
 .vb-item {
   position: absolute;
   top: 0;
-  transform: translate3d(-50%, calc(-50% + var(--ty, 0px)), 0);
-  will-change: transform;
+  transform: translate3d(-50%, -50%, 0);
+  will-change: transform, translate;
 }
 /* the worlds: square, their own atmosphere around them */
 .vb-orb {
@@ -926,7 +947,7 @@
    than meeting it. The SVG keeps 80/1160 of its width above the limb for
    the haze, which at 130vw is ~9vw: the apex is that far below its top. */
 .vb-crown {
-  transform: translate3d(-50%, calc(-9vw - 170px + var(--ty, 0px)), 0);
+  transform: translate3d(-50%, calc(-9vw - 170px), 0);
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(9vw + 50px), transparent calc(9vw + 160px));
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(9vw + 50px), transparent calc(9vw + 160px));
 }
@@ -1557,6 +1578,8 @@
 .vps-stage {
   position: relative;
   margin-top: clamp(16px, 3vh, 32px);
+  /* moved and scaled every scroll frame by Descent.tsx */
+  will-change: transform;
 }
 .vps-svg {
   position: absolute;

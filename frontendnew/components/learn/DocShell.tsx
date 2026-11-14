@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { ContentBlock, RelatedLink } from "@/lib/content/types";
 import { buildToc } from "@/lib/content/render";
 import { NETWORK } from "@/lib/series";
+import Ornament, { type OrnamentKind } from "./Ornament";
 
 /**
  * The furniture every document page shares: the trail back up, the rail
@@ -123,18 +124,24 @@ export function Disclosure() {
  * `wide` is for the hubs. A guide is prose and wants one measure; an
  * index is a list you scan, and holding it to 68ch leaves half a desktop
  * screen empty for no reading benefit at all.
+ *
+ * `ornament` is the drawing a hub sets beside its title (see Ornament.tsx).
+ * Every page gets the sky it sits in, drawing or not.
  */
 export function Doc({
   children,
   rail,
   wide,
+  ornament,
 }: {
   children: ReactNode;
   rail?: ReactNode;
   wide?: boolean;
+  ornament?: OrnamentKind;
 }) {
   return (
-    <main className="doc">
+    <main className={`doc${wide ? " doc-hub" : ""}`}>
+      <Ornament kind={ornament} />
       <div className={`doc-grid${rail ? " has-rail" : ""}`}>
         <article className={`doc-body${wide ? " doc-body-wide" : ""}`}>{children}</article>
         {rail}

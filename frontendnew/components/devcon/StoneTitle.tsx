@@ -1,3 +1,8 @@
+"use client";
+
+import { useRef } from "react";
+import { useBakedSvg } from "./useBakedSvg";
+
 /**
  * The hero headline, cut from pale stone after the DevCon poster's
  * wordmark: keyed in black, with a hairline of light outside the key so
@@ -8,15 +13,20 @@
  * those words, so it is hidden from assistive tech rather than read twice.
  *
  * All of it is one SVG filter over live text, so it stays sharp at any
- * width and costs nothing beyond this file. The face is Satoshi Bold,
+ * width. Once the page settles it is swapped for a bitmap of itself at
+ * the same device size (useBakedSvg), because Safari re-runs the filter on
+ * every repaint. The face is Satoshi Bold,
  * fattened inside the filter (`fat`) toward the black weight the poster is
  * set in; the site does not ship a 900.
  */
 export default function StoneTitle({ className = "" }: { className?: string }) {
+  const ref = useRef<SVGSVGElement>(null);
+  /* drawn once to a bitmap after the arrival (2.15s), see useBakedSvg */
+  useBakedSvg(ref, { after: 2400 });
   return (
     <h1 className={className}>
       <span className="sr-only">Tomorrow&rsquo;s yield, locked today.</span>
-      <svg className="vh-word" viewBox="0 0 1300 330" aria-hidden="true">
+      <svg ref={ref} className="vh-word" viewBox="0 0 1300 330" aria-hidden="true">
         <defs>
           <StoneFilter id="vw-stone" fat={1.8} key1={2.4} key2={3.6} bloom={12} grain={0.07} />
         </defs>

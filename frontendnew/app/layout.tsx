@@ -167,10 +167,18 @@ export const viewport: Viewport = {
 /**
  * Runs before paint: restores the saved theme (or system preference)
  * and flags JS availability so reveal states only apply when they can
- * resolve. On the landing page it also marks the DevCon edition and forces
- * dark, since the vision is a night page, so it paints in its own colours. Keeping it inline prevents any theme flash.
+ * resolve. On the vision's pages it also marks the DevCon edition and
+ * forces dark, since the vision is a night page, so they paint in their own
+ * colours. Keeping it inline prevents any theme flash.
+ *
+ * The vision's pages are the landing page (an empty first segment) and the
+ * three content sections below. The 404 page can be at any path, so it is
+ * recognised by the bare `noindex` robots tag Next puts in the head of every
+ * not-found response; not-found.tsx also sets the two attributes itself, in
+ * case that tag ever moves.
  */
-const bootstrap = `(function(){try{document.documentElement.classList.add('js');var s=localStorage.getItem('spield-theme');var t=s||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);if(location.pathname==='/'){document.documentElement.setAttribute('data-edition','devcon');document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();`;
+const VISION_SECTIONS = ["", "learn", "glossary", "compare"];
+const bootstrap = `(function(){try{document.documentElement.classList.add('js');var s=localStorage.getItem('spield-theme');var t=s||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);if(${JSON.stringify(VISION_SECTIONS)}.indexOf(location.pathname.split('/')[1])>-1||document.querySelector('meta[name="robots"][content="noindex"]')){document.documentElement.setAttribute('data-edition','devcon');document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();`;
 
 export default function RootLayout({
   children,

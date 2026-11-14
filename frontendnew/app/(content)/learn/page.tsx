@@ -44,7 +44,7 @@ export default function LearnHub() {
           ),
         }}
       />
-      <Doc wide>
+      <Doc wide ornament="orbits">
         <Crumbs trail={[{ name: "Home", href: "/" }, { name: "Learn" }]} />
 
         <header className="hub-head">
@@ -63,7 +63,7 @@ export default function LearnHub() {
             <h2 className="hub-group-title" id="pillars-heading">
               Start here
             </h2>
-            <ul className="hub-list">
+            <ul className="hub-list hub-list-cards">
               {PILLARS.map((a) => (
                 <Row key={a.slug} article={a} />
               ))}
@@ -94,7 +94,7 @@ export default function LearnHub() {
             comparisons if you are weighing Stellar against an EVM chain.
           </p>
           <span style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
-            <Link className="btn btn-outline" href="/glossary">
+            <Link className="btn btn-primary" href="/glossary">
               Glossary
             </Link>
             <Link className="btn btn-outline" href="/compare">

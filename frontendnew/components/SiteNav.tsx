@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { SunIcon, MoonIcon } from "@/components/icons";
 import BrandMark from "@/components/BrandMark";
 import WaitlistDialog from "@/components/WaitlistDialog";
 import { SITE } from "@/lib/seo/site";
-import { useEdition } from "@/components/edition/Edition";
 
 /**
  * Rooted paths, not bare fragments. The nav is on every page now, and
@@ -29,10 +29,11 @@ const LINKS: Array<{ label: string; href: string }> = [
 ];
 
 export default function SiteNav() {
-  /* On the landing page the anchors stay in the same document. */
-  const { edition } = useEdition();
-  const vision = edition === "devcon";
-  const linkHref = (href: string) => (vision ? href.replace(/^\/#/, "#") : href);
+  /* On the landing page the anchors stay in the same document. Keyed on the
+     path, not the edition: the content pages are drawn in the vision too,
+     and from there `/#vault` has to go home first. */
+  const home = usePathname() === "/";
+  const linkHref = (href: string) => (home ? href.replace(/^\/#/, "#") : href);
   const navRef = useRef<HTMLElement>(null);
   const gliderRef = useRef<HTMLSpanElement>(null);
   const visibleRef = useRef(false);
