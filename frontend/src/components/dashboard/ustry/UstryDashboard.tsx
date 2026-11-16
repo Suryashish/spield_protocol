@@ -276,7 +276,20 @@ export default function UstryDashboard() {
                   assumed to be zero.
                 </Banner>
               )}
-              {pendingPrice &&
+              {data?.cannotSettle ? (
+                <Banner tone="danger">
+                  {model.activeSeries.name} can no longer settle. Its NAV feed stopped on{' '}
+                  {new Date(Number(data.state.last_observation.timestamp) * 1000).toLocaleDateString(
+                    'en-US',
+                    { timeZone: 'UTC', month: 'short', day: 'numeric' },
+                  )}
+                  , well before maturity, and this first-version contract settles only on a price
+                  from the {Math.round(model.c.maxAge / 3600)} hours before maturity, which can no
+                  longer be published. Its PT and YT are locked for good: redemption, yield claims
+                  and YT transfers will keep failing. Unsplit sUSTRY receipts can still be withdrawn
+                  on SR Wrapper. Later USTRY series settle without waiting on the feed.
+                </Banner>
+              ) : pendingPrice &&
                 (data?.version === 2 ? (
                   <Banner>
                     {matured

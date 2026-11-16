@@ -41,7 +41,12 @@ export type UstrySnapshot = {
   exitsNeedNav: boolean;
   /** Deposit ceiling on receipts + backing, token units. */
   cap: bigint;
+  /** Series 1 only: maturity can never settle, so PT/YT exits, claims and YT transfers will
+   *  fail for good. Unsplit receipts are unaffected. Always false for v2. */
+  cannotSettle: boolean;
 };
+/** Series 1's oracle accepts a sample only if it is at most this old when published. */
+const V1_PUBLISH_WINDOW_SECS = 300;
 type V2Status = {
   state: UstryState;
   oracle_ok: boolean;
@@ -142,6 +147,8 @@ async function readUstryV2(
     finalizable: status.finalizable,
     exitsNeedNav: false,
     cap: BigInt(cfg.cap ?? capUnits(c)),
+    // v2 finalizes after the grace period without the feed, so it can always settle.
+    cannotSettle: false,
   };
 }
 export async function readUstry(
@@ -179,6 +186,16 @@ export async function readUstry(
   const latest = history?.at(-1) ?? stored.last_observation;
   const now = Date.now() / 1000;
   const fresh = Number(latest.timestamp) <= now + 30 && now - Number(latest.timestamp) <= c.maxAge;
+  // Series 1 settles only on its last sample at or before expiry, and only if that sample is at
+  // most `maxAge` older than expiry. Its oracle accepts a sample only within a few minutes of
+  // publishing, so once expiry is that far behind, no new sample can ever land before expiry.
+  // Without a qualifying one already recorded, settlement (and every PT/YT exit) is impossible.
+  const lastBeforeExpiry = history?.filter((p) => Number(p.timestamp) <= series.expiry).at(-1);
+  const cannotSettle =
+    !stored.finalized &&
+    !!history?.length &&
+    now >= series.expiry + V1_PUBLISH_WINDOW_SECS &&
+    (!lastBeforeExpiry || series.expiry - Number(lastBeforeExpiry.timestamp) > c.maxAge);
   return {
     state,
     holding,
@@ -197,6 +214,7 @@ export async function readUstry(
     finalizable: state.finalized && !stored.finalized,
     exitsNeedNav: true,
     cap: capUnits(c),
+    cannotSettle,
   };
 }
 export async function writeUstry(

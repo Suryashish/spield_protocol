@@ -28,8 +28,9 @@ export type ConversionProfile = {
   horizonUrl: string;
   /** Genuine USTRY issuer. Horizon lists many spoof issuers for the same code. */
   ustryIssuer: string;
-  /** USDC assets the user may pay with or receive, first is the default. */
-  usdc: { issuer: string; label: string }[];
+  /** USDC assets the user may pay with or receive, first is the default. `short` names the
+   *  asset inside sentences; `label` is the picker entry. */
+  usdc: { issuer: string; label: string; short: string }[];
   /** The only asset a route may pass through on its single intermediate hop. */
   hopIssuer: string;
   /** Worst acceptable route price against NAV, in basis points. */
@@ -46,14 +47,14 @@ export const CONVERSION_PROFILES: Record<NetworkKey, ConversionProfile> = {
     passphrase: Networks.TESTNET,
     horizonUrl: 'https://horizon-testnet.stellar.org',
     ustryIssuer: 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4',
+    // Circle's test USDC only. The sandbox USTRY book trades only against it. GATAL (the Blend
+    // testnet asset, which Blend keeps using) has no USTRY market and reached it only through a
+    // GATAL/Circle pool that was about 60x off on 2026-11-15, so it is not offered here.
     usdc: [
       {
-        issuer: 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56',
-        label: 'GATAL test USDC · Blend asset',
-      },
-      {
         issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
-        label: 'GBBD test USDC · Circle testnet',
+        label: 'Circle test USDC',
+        short: 'Circle test USDC',
       },
     ],
     hopIssuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
@@ -68,7 +69,13 @@ export const CONVERSION_PROFILES: Record<NetworkKey, ConversionProfile> = {
     horizonUrl: 'https://horizon.stellar.org',
     // Etherfuse's issuer (home domain etherfuse.com); its SAC is CBLV4ATS…OPNUR.
     ustryIssuer: 'GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC',
-    usdc: [{ issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', label: 'USDC · Circle' }],
+    usdc: [
+      {
+        issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+        label: 'USDC · Circle',
+        short: 'USDC',
+      },
+    ],
     hopIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
     // The mainnet USTRY/USDC book trades within a few bps of NAV (checked 2026-11-13: +2.4 bps
     // at 1,000 USDC, +4.5 bps at 50,000). The bound still has to absorb the RedStone feed's
@@ -85,9 +92,10 @@ export const CONVERSION: ConversionProfile = CONVERSION_PROFILES[NETWORK_KEY];
 export const USTRY_ISSUER = CONVERSION.ustryIssuer;
 /** Slippage limit shown to users, as a percentage string. */
 export const SLIPPAGE_LABEL = `${Number(10_000n - CONVERSION.minOutBps) / 100}%`;
-/** @deprecated testnet-only names, kept for existing tests and scripts. */
-export const CIRCLE_ISSUER = CONVERSION_PROFILES.testnet.usdc[1].issuer;
-export const GATAL_ISSUER = CONVERSION_PROFILES.testnet.usdc[0].issuer;
+/** @deprecated testnet-only names, kept for existing tests and scripts. GATAL is not a USTRY
+ *  conversion asset any more; tests use it to prove it is refused. */
+export const CIRCLE_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+export const GATAL_ISSUER = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56';
 const horizon = new Horizon.Server(NETWORK.horizonUrl);
 export const swapAsset = (code: 'USTRY' | 'USDC', issuer: string) => new Asset(code, issuer);
 export type ConversionQuote = {
@@ -125,27 +133,47 @@ function seriesAssetGuard(seriesId: string) {
   )
     throw new Error('This series does not accept the USTRY asset this conversion trades.');
 }
-/** Worst acceptable route price against NAV, in basis points. Only the side that hurts the
- *  user is bounded: paying more than NAV for USTRY, or receiving less than NAV for it. */
+/** Widest acceptable gap between the route price and NAV, in basis points, on either side. */
 export const MAX_NAV_DEVIATION_BPS = CONVERSION.maxNavDeviationBps;
 
-/** Throws when a quote prices USTRY worse than `nav` (8 decimals, USD) by more than the bound.
- *  The app's 1% slippage minimum only protects against movement away from the quote itself;
- *  this protects against a quote that is bad to begin with, such as a thin testnet book. */
-export function assertNavBound(source: Asset, amount: bigint, output: bigint, nav: bigint) {
+/** What to suggest when a route is refused: the default USDC when the user picked another one,
+ *  otherwise a smaller amount. */
+function routeHint(usdcIssuer?: string) {
+  const preferred = CONVERSION.usdc[0];
+  return usdcIssuer && usdcIssuer !== preferred.issuer
+    ? `Switch to ${preferred.short}.`
+    : 'Try a smaller amount or retry later.';
+}
+
+/** Throws when a quote prices USTRY more than the bound away from `nav` (8 decimals, USD).
+ *  The app's slippage minimum only protects against movement away from the quote itself; this
+ *  protects against a quote that is wrong to begin with. Both sides are bounded:
+ *  - worse than NAV (paying more, or receiving less) costs the user directly;
+ *  - better than NAV means a broken market, not a bargain. A buy there mints PT face at the
+ *    series NAV for far less USDC (about 70x on the 2026-11-15 GATAL route) and lets one wallet
+ *    fill the whole deposit cap, and the matching exit through the same market then fails. */
+export function assertNavBound(
+  source: Asset,
+  amount: bigint,
+  output: bigint,
+  nav: bigint,
+  usdcIssuer?: string,
+) {
   if (nav <= 0n) throw new Error('USTRY NAV is unavailable, so this quote cannot be checked.');
   const buying = source.code === 'USDC';
   // USD per USTRY implied by the route, at 8 decimals (both legs use 7).
   const implied = buying ? (amount * 100_000_000n) / output : (output * 100_000_000n) / amount;
-  const bad = buying
-    ? implied * 10_000n > nav * (10_000n + MAX_NAV_DEVIATION_BPS)
-    : implied * 10_000n < nav * (10_000n - MAX_NAV_DEVIATION_BPS);
-  if (bad) {
-    const pct = Number(((implied > nav ? implied - nav : nav - implied) * 10_000n) / nav) / 100;
-    throw new Error(
-      `This route ${buying ? 'charges' : 'pays'} $${(Number(implied) / 1e8).toFixed(4)} per USTRY, ${pct.toFixed(2)}% ${buying ? 'above' : 'below'} the $${(Number(nav) / 1e8).toFixed(4)} NAV. Try the other USDC asset or a smaller amount.`,
-    );
-  }
+  const above = implied * 10_000n > nav * (10_000n + MAX_NAV_DEVIATION_BPS);
+  const below = implied * 10_000n < nav * (10_000n - MAX_NAV_DEVIATION_BPS);
+  if (!above && !below) return;
+  const pct = Number(((above ? implied - nav : nav - implied) * 10_000n) / nav) / 100;
+  const price = `$${(Number(implied) / 1e8).toFixed(4)} per USTRY, ${pct.toFixed(2)}% ${above ? 'above' : 'below'} the $${(Number(nav) / 1e8).toFixed(4)} NAV`;
+  // Harmful side: buying above NAV, selling below it.
+  if (buying ? above : below)
+    throw new Error(`This route ${buying ? 'charges' : 'pays'} ${price}. ${routeHint(usdcIssuer)}`);
+  throw new Error(
+    `This route prices USTRY at ${price}. A price that far from NAV means the market for this USDC asset is broken, so the quote is refused. ${routeHint(usdcIssuer)}`,
+  );
 }
 /** Future skew tolerated on a NAV timestamp, the same allowance the series contract uses. */
 const NAV_FUTURE_SKEW_SECS = 60;
@@ -223,7 +251,7 @@ export async function conversionQuote(
       `No executable ${NETWORK_KEY === 'testnet' ? 'sandbox ' : ''}liquidity for this pair and amount. Try a smaller amount or retry later.`,
     );
   const output = quantity(best.destination_amount);
-  assertNavBound(source, amount, output, nav);
+  assertNavBound(source, amount, output, nav, (source.code === 'USDC' ? source : destination).issuer);
   // The minimum is the tighter of the slippage limit and the NAV bound, so the worst fill the
   // chain can accept is at most MAX_NAV_DEVIATION_BPS from NAV, not that plus the slippage.
   // At the exact edge of the bound, rounding can put the floor one unit above the quote; the

@@ -257,7 +257,8 @@ export default function UstryConversion({
         )}
         <p className="text-[11.5px] leading-relaxed text-muted-foreground">
           Output returns to your wallet.
-          {CONVERSION.usdc.length > 1 && ' The test USDC issuers may trade at different prices.'}{' '}
+          {CONVERSION.usdc.length > 1 &&
+            ` Sandbox USTRY trades against ${CONVERSION.usdc[0].short}; other USDC assets route through it and may be refused.`}{' '}
           Conversion needs {CONVERSION.feeAssetLabel} for fees.
         </p>
         <details className="border-t border-border pt-3">

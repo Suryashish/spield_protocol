@@ -84,16 +84,17 @@ export function UstryStats({
   const usdcValue = address && walletBalances?.primary !== null && walletBalances?.primary !== undefined
     ? units(walletBalances.primary)
     : '—';
-  const multiUsdc = CONVERSION.usdc.length > 1;
+  // The main figure is the default conversion USDC; a second testnet asset is noted underneath.
+  const [primaryUsdc, secondaryUsdc] = CONVERSION.usdc;
   const usdcSub = !address
     ? 'Connect your wallet'
-    : !multiUsdc
-      ? CONVERSION.usdc[0].label
+    : !secondaryUsdc
+      ? primaryUsdc.label
       : walletBalances?.secondary !== null && walletBalances?.secondary !== undefined
-        ? `GATAL test USDC · Circle: ${units(walletBalances.secondary)} USDC`
-        : 'GATAL test USDC · Circle balance unavailable';
-  const usdcInfo = multiUsdc
-    ? 'GATAL and Circle test USDC are different Stellar assets. The main figure shows GATAL; the note shows Circle.'
+        ? `${primaryUsdc.short} · ${secondaryUsdc.short}: ${units(walletBalances.secondary)}`
+        : `${primaryUsdc.short} · ${secondaryUsdc.short} balance unavailable`;
+  const usdcInfo = secondaryUsdc
+    ? `${primaryUsdc.short} and ${secondaryUsdc.short} are different Stellar assets. The main figure shows ${primaryUsdc.short}, the asset USTRY trades against; the note shows ${secondaryUsdc.short}, the Blend testnet asset.`
     : 'Circle USDC in your wallet, the asset USTRY conversion pays and receives.';
   if (kind === 'liquidity')
     return (
@@ -805,7 +806,9 @@ export function UstryYield({ model: m }: Props) {
               ? 'Connect wallet'
               : !m.onCorrectNetwork
                 ? 'Switch your wallet network'
-                : m.claimable > 0n
+                : m.data?.cannotSettle
+                  ? 'Locked: series cannot settle'
+                  : m.claimable > 0n
                   ? `Claim ${units(m.claimable)} USTRY`
                   : 'Nothing to claim yet'}
           </Button>
@@ -940,7 +943,9 @@ export function UstrySolvency({ model: m }: Props) {
             <Pair label="Settlement">
               {d?.settledOnChain
                 ? 'Finalized on chain'
-                : d?.finalizable
+                : d?.cannotSettle
+                  ? 'Cannot settle: the NAV feed missed maturity'
+                  : d?.finalizable
                   ? 'Ready to finalize'
                   : m.matured
                     ? d?.version === 2 && m.c.grace

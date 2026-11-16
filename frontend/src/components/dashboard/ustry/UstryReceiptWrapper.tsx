@@ -42,10 +42,14 @@ export default function UstryReceiptWrapper({
   product?: Product;
 }) {
   const { push, update } = useToast();
-  const [mode, setMode] = useState<Mode>('wrap');
+  // A matured series takes no deposits (the contract refuses them), so open on the exit, as
+  // Blend's DepositPanel does for an ended series.
+  const [mode, setMode] = useState<Mode>(() => (m.matured ? 'unwrap' : 'wrap'));
   const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
   const [amount, setAmount] = useState('');
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
+  // How many of the USDC + USTRY trustlines the wallet still lacks (null: unknown).
+  const [missingLines, setMissingLines] = useState<number | null>(null);
   const [quote, setQuote] = useState<ConversionQuote | null>(null);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -102,13 +106,16 @@ export default function UstryReceiptWrapper({
   const refreshBalance = useCallback(async () => {
     if (!m.address) {
       setUsdcBalance(null);
+      setMissingLines(null);
       return;
     }
-    try {
-      setUsdcBalance(await conversionBalance(m.address, swapAsset('USDC', issuer)));
-    } catch {
-      setUsdcBalance(null);
-    }
+    const usdcAsset = swapAsset('USDC', issuer);
+    const [balance, missing] = await Promise.allSettled([
+      conversionBalance(m.address, usdcAsset),
+      missingTrustlines(m.address, [usdcAsset, swapAsset('USTRY', USTRY_ISSUER)]),
+    ]);
+    setUsdcBalance(balance.status === 'fulfilled' ? balance.value : null);
+    setMissingLines(missing.status === 'fulfilled' ? missing.value.length : null);
   }, [m.address, issuer]);
 
   useEffect(() => {
@@ -200,6 +207,22 @@ export default function UstryReceiptWrapper({
     } catch (cause) {
       update(toast, { kind: 'error', title: 'Trustline setup failed', message: String(cause) });
       throw cause;
+    }
+  }
+
+  /** Faucet hint's action: add the trustlines up front, so the faucet can pay this wallet and
+   *  the deposit itself needs one wallet confirmation fewer. */
+  async function setupTrustlines() {
+    setBusy(true);
+    setActionError('');
+    try {
+      await ensureTrustlines();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Trustline setup failed.');
+    } finally {
+      await refreshBalance();
+      setBusy(false);
+      setPhase('');
     }
   }
 
@@ -488,6 +511,40 @@ export default function UstryReceiptWrapper({
           <div className="flex justify-between gap-2"><span className="text-muted-foreground">Swap slippage limit</span><span>{SLIPPAGE_LABEL}</span></div>
           <div className="flex justify-between gap-2"><span className="text-muted-foreground">Quote</span><span>{quoting ? 'Updating…' : quote ? expired ? 'Refreshing…' : `${Math.ceil((quote.expires - now) / 1000)}s remaining` : entered > 0n ? 'Waiting for live quote' : 'Enter an amount'}</span></div>
         </div>
+        {CONVERSION.network === 'testnet' &&
+          mode === 'wrap' &&
+          !!m.address &&
+          usdcBalance === 0n &&
+          issuer === CONVERSION.usdc[0].issuer && (
+            <div className="well space-y-2.5 rounded-lg p-3 text-[12.5px] leading-relaxed">
+              <p>
+                No {CONVERSION.usdc[0].short} in this wallet. Sandbox USTRY trades against
+                Circle&apos;s test USDC, which{' '}
+                <a
+                  href="https://faucet.circle.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-brand-text underline"
+                >
+                  Circle&apos;s faucet
+                </a>{' '}
+                sends on Stellar Testnet.
+                {missingLines ? ' Add the trustlines first so the faucet can pay this wallet.' : ''}
+              </p>
+              {!!missingLines && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  disabled={disabled}
+                  onClick={() => void setupTrustlines()}
+                >
+                  {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Add USDC + USTRY trustlines
+                </Button>
+              )}
+            </div>
+          )}
         {capExceeded && <p className="text-xs text-danger-text">The quoted USTRY exceeds this series&apos; deposit cap.</p>}
         {faceTooSmall && <p className="text-xs text-danger-text">The estimated PT and YT output is too small. Increase the USDC amount.</p>}
         {overBalance && <p className="text-xs text-danger-text">Insufficient {mode === 'wrap' ? 'USDC' : product === 'ptyt' ? m.matured ? 'PT' : 'PT + YT' : 'sUSTRY'} balance.</p>}
@@ -502,7 +559,7 @@ export default function UstryReceiptWrapper({
             onClick={() => void submit()}
           >
             {(busy || quoting) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {busy ? phase : quoting ? 'Updating quote…' : !m.onCorrectNetwork ? 'Switch wallet network' : m.frozen ? 'Frozen: custody shortfall' : mode === 'wrap' && m.entryBlocked ? 'Deposits unavailable' : product === 'ptyt' && mode === 'unwrap' && m.unsafe ? 'Waiting for valid NAV' : inKindExit ? product === 'ptyt' ? m.matured ? 'Redeem to USTRY' : 'Combine to USTRY' : 'Unwrap to USTRY' : !quote || expired ? 'Waiting for live quote' : product === 'ptyt' ? mode === 'wrap' ? 'Deposit USDC' : m.matured ? 'Redeem to USDC' : 'Combine to USDC' : mode === 'wrap' ? 'Wrap USDC' : 'Unwrap to USDC'}
+            {busy ? phase : quoting ? 'Updating quote…' : !m.onCorrectNetwork ? 'Switch wallet network' : m.frozen ? 'Frozen: custody shortfall' : mode === 'wrap' && m.entryBlocked ? 'Deposits unavailable' : product === 'ptyt' && mode === 'unwrap' && m.unsafe ? m.data?.cannotSettle ? 'Locked: series cannot settle' : 'Waiting for valid NAV' : inKindExit ? product === 'ptyt' ? m.matured ? 'Redeem to USTRY' : 'Combine to USTRY' : 'Unwrap to USTRY' : !quote || expired ? 'Waiting for live quote' : product === 'ptyt' ? mode === 'wrap' ? 'Deposit USDC' : m.matured ? 'Redeem to USDC' : 'Combine to USDC' : mode === 'wrap' ? 'Wrap USDC' : 'Unwrap to USDC'}
           </Button>
         )}
         <p className="text-xs leading-relaxed text-muted-foreground">

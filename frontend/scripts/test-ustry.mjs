@@ -197,6 +197,7 @@ try {
     let wrongIdentity = false;
     let brokenSync = false;
     let offlineOracle = false;
+    let history = [observation];
     app.server.simulateTransaction = async (tx) => {
       const call = tx.operations[0].func.invokeContract();
       const method = call.functionName().toString();
@@ -213,7 +214,7 @@ try {
         },
         state,
         sync: state,
-        observations: [observation],
+        observations: history,
         balance: 0n,
       };
       return { result: { retval: nativeToScVal(values[method]) } };
@@ -229,8 +230,19 @@ try {
     assert.equal(settled.navAvailable, false);
     assert.equal(settled.syncError, null);
     assert.equal(settled.settledOnChain, true);
+    assert.equal(settled.cannotSettle, false);
     state.finalized = false;
     offlineOracle = false;
+    // Series 1 (expired) can settle only on a sample from the maxAge before expiry, and its
+    // oracle refuses back-dated samples, so a feed that stopped earlier locks PT/YT for good.
+    const at = (secs) => ({ price: 110000000n, timestamp: BigInt(secs) });
+    history = [at(ustry.expiry - 12 * 86400)];
+    assert.equal((await app.readUstry(ustry, null)).cannotSettle, true);
+    history = [at(ustry.expiry - 12 * 86400), at(ustry.expiry + 86400)];
+    assert.equal((await app.readUstry(ustry, null)).cannotSettle, true);
+    history = [at(ustry.expiry - 12 * 86400), at(ustry.expiry - 3600), at(ustry.expiry + 60)];
+    assert.equal((await app.readUstry(ustry, null)).cannotSettle, false);
+    history = [observation];
     wrongIdentity = true;
     await assert.rejects(app.readUstry(ustry, null), /identity differs/);
     assert.equal(
@@ -240,42 +252,64 @@ try {
     // Testnet profile must be exactly what the app used before conversion became network-aware.
     assert.equal(app.CONVERSION.network, 'testnet');
     assert.equal(app.USTRY_ISSUER, 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4');
-    assert.deepEqual(app.CONVERSION.usdc.map((u) => u.issuer), [app.GATAL_ISSUER, app.CIRCLE_ISSUER]);
+    // Circle test USDC is the only USDC: the sandbox USTRY book trades only against it. GATAL
+    // (the Blend testnet asset) reached USTRY only through a GATAL/Circle pool ~60x off.
+    assert.deepEqual(app.CONVERSION.usdc.map((u) => u.issuer), [app.CIRCLE_ISSUER]);
     assert.equal(app.MAX_NAV_DEVIATION_BPS, 200n);
     assert.equal(app.SLIPPAGE_LABEL, '1%');
-    const source = app.swapAsset('USDC', app.GATAL_ISSUER),
+    const source = app.swapAsset('USDC', app.CIRCLE_ISSUER),
       destination = app.swapAsset('USTRY', app.USTRY_ISSUER);
-    Horizon.Server.prototype.strictSendPaths = () => ({
+    const route = (destination_amount, issuer = app.CIRCLE_ISSUER) => () => ({
       call: async () => ({
         records: [
           {
             source_asset_code: 'USDC',
-            source_asset_issuer: app.GATAL_ISSUER,
+            source_asset_issuer: issuer,
             destination_asset_code: 'USTRY',
             destination_asset_issuer: app.USTRY_ISSUER,
             source_amount: '1.0000000',
-            destination_amount: '1.5000000',
-            path: [{ asset_code: 'USDC', asset_issuer: app.CIRCLE_ISSUER }],
+            destination_amount,
+            path: [],
           },
         ],
       }),
     });
+    Horizon.Server.prototype.strictSendPaths = route('0.9000000');
     const quote = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n));
-    // Testnet: the 1% slippage minimum is tighter than the 2% NAV floor here, so it wins.
-    assert.equal(quote.minimum, 14850000n);
+    // Testnet: 1 USDC for 0.9 USTRY is +1.0% over a $1.10 NAV. The 2% NAV floor
+    // (ceil(1e19 / (1.1e8 * 10200)) = 8912656) is tighter than the 1% slippage minimum (8910000).
+    assert.equal(quote.minimum, 8912656n);
     await assert.rejects(
       app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n, 46801)),
       /h old/,
     );
-    assert.equal(quote.path[0].issuer, app.CIRCLE_ISSUER);
+    assert.deepEqual(quote.path, []);
     app.setActiveSeriesId('testnet-series-2');
     app.setActiveSeriesId(ustry.id);
     await assert.rejects(app.executeConversion(wallet, quote), /expired or selection changed/);
     const fresh = await app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n));
     fresh.expires = Date.now() - 1;
     await assert.rejects(app.executeConversion(wallet, fresh), /expired/);
-    // NAV guard: buying USTRY below NAV is fine; paying >2% over NAV, or selling >2% under it, is not.
-    app.assertNavBound(source, 10000000n, 15000000n, 110000000n);
+    // GATAL is no longer a USTRY conversion asset on testnet, even with a sane route.
+    Horizon.Server.prototype.strictSendPaths = route('0.9000000', app.GATAL_ISSUER);
+    await assert.rejects(
+      app.conversionQuote(wallet, ustry.id, app.swapAsset('USDC', app.GATAL_ISSUER), destination, 10000000n, obs(110000000n)),
+      /supported asset pair/,
+    );
+    // A route priced ~70x better than NAV (the 2026-11-15 GATAL shape) is refused, not minted.
+    Horizon.Server.prototype.strictSendPaths = route('63.1742107');
+    await assert.rejects(
+      app.conversionQuote(wallet, ustry.id, source, destination, 10000000n, obs(110000000n)),
+      /market for this USDC asset is broken/,
+    );
+    Horizon.Server.prototype.strictSendPaths = route('0.9000000');
+    // NAV guard, both sides: within 2% passes; paying >2% over NAV or selling >2% under it is
+    // refused, and so is a price >2% better than NAV (a broken market, not a bargain).
+    app.assertNavBound(source, 10000000n, 9000000n, 110000000n);
+    app.assertNavBound(destination, 10000000n, 11200000n, 110000000n);
+    assert.throws(() => app.assertNavBound(source, 10000000n, 15000000n, 110000000n), /market for this USDC asset is broken/);
+    assert.throws(() => app.assertNavBound(destination, 10000000n, 11300000n, 110000000n), /market for this USDC asset is broken/);
+    assert.throws(() => app.assertNavBound(source, 10000000n, 15000000n, 110000000n, app.CIRCLE_ISSUER), /smaller amount/);
     assert.throws(() => app.assertNavBound(source, 10000000n, 8900000n, 110000000n), /above the/);
     app.assertNavBound(destination, 10000000n, 10900000n, 110000000n);
     assert.throws(() => app.assertNavBound(destination, 10000000n, 4640000n, 110000000n), /below the/);
