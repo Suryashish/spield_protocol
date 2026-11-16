@@ -36,8 +36,21 @@ import { server } from './soroban';
 
 const SCALE_12 = 10n ** 12n;
 
-const getMarketHistoryStorageKey = (): string =>
-  `spield.marketHistory.v1.${getMarketHistoryContract()}`;
+const getMarketHistoryStorageKey = (contract: string = getMarketHistoryContract()): string =>
+  `spield.marketHistory.v1.${contract}`;
+
+/**
+ * Which market to read, for callers other than the Blend dashboard. Omitted, everything behaves
+ * exactly as it always has (the active Blend market, raw event amounts).
+ */
+export type MarketHistorySource = {
+  /** The market contract whose `swap` events and storage key to use. */
+  contract: string;
+  /** Converts the non-PT leg of a swap into PT-face units before pricing. A USTRY market trades
+   *  PT against USTRY tokens, so its executed price must be expressed per dollar of face to sit on
+   *  the same axis as `pt_price`. */
+  assetToFace?: (amount: bigint) => bigint;
+};
 
 /** Same lookback tiers as the activity / yield feeds — testnet RPC retains a bounded window. */
 const LOOKBACK_TIERS = [9000, 4000, 1000];
@@ -86,9 +99,9 @@ const toBig = (v: unknown): bigint => {
 
 type StoredSample = { t: number; ptPrice: string; impliedApy: string };
 
-const loadStored = (): MarketSample[] => {
+const loadStored = (key: string = getMarketHistoryStorageKey()): MarketSample[] => {
   try {
-    const raw = localStorage.getItem(getMarketHistoryStorageKey());
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as StoredSample[];
     if (!Array.isArray(parsed)) return [];
@@ -109,14 +122,14 @@ const loadStored = (): MarketSample[] => {
   }
 };
 
-const saveStored = (samples: MarketSample[]) => {
+const saveStored = (samples: MarketSample[], key: string = getMarketHistoryStorageKey()) => {
   try {
     const serializable: StoredSample[] = samples.map((s) => ({
       t: s.t,
       ptPrice: s.ptPrice.toString(),
       impliedApy: s.impliedApy.toString(),
     }));
-    localStorage.setItem(getMarketHistoryStorageKey(), JSON.stringify(serializable));
+    localStorage.setItem(key, JSON.stringify(serializable));
   } catch {
     // Storage unavailable / quota — non-fatal; the chart still renders this session.
   }
@@ -149,7 +162,8 @@ const merge = (existing: MarketSample[], incoming: MarketSample[]): MarketSample
 // ---------------------------------------------------------------- fetch
 
 /** Reconstruct executed PT prices from the market's `Swap` events. */
-const sampleFromEvents = async (): Promise<MarketSample[]> => {
+const sampleFromEvents = async (source?: MarketHistorySource): Promise<MarketSample[]> => {
+  const contract = source?.contract ?? getMarketHistoryContract();
   let latestSeq: number;
   try {
     latestSeq = (await server.getLatestLedger()).sequence;
@@ -163,7 +177,7 @@ const sampleFromEvents = async (): Promise<MarketSample[]> => {
     try {
       const raw = await server.getEvents({
         startLedger,
-        filters: [{ type: 'contract', contractIds: [getMarketHistoryContract()] }],
+        filters: [{ type: 'contract', contractIds: [contract] }],
         limit: 100,
       });
       events = raw.events ?? [];
@@ -184,9 +198,11 @@ const sampleFromEvents = async (): Promise<MarketSample[]> => {
     } catch {
       continue;
     }
-    const amountIn = toBig(body.amount_in);
-    const amountOut = toBig(body.amount_out);
     const ptIn = Boolean(body.pt_in);
+    // The non-PT leg is `amount_out` on a sale and `amount_in` on a purchase.
+    const toFace = source?.assetToFace;
+    const amountIn = toFace && !ptIn ? toFace(toBig(body.amount_in)) : toBig(body.amount_in);
+    const amountOut = toFace && ptIn ? toFace(toBig(body.amount_out)) : toBig(body.amount_out);
     if (amountIn <= 0n || amountOut <= 0n) continue;
 
     // Executed PT price (USDC per PT), SCALAR_12, integer-only.
@@ -211,16 +227,18 @@ const sampleFromEvents = async (): Promise<MarketSample[]> => {
 export const getMarketHistory = async (
   nowSecs: number,
   live: { ptPrice: bigint; impliedApy: bigint } | null,
+  source?: MarketHistorySource,
 ): Promise<MarketHistory> => {
-  const eventSamples = await sampleFromEvents();
+  const eventSamples = await sampleFromEvents(source);
+  const key = getMarketHistoryStorageKey(source?.contract);
 
   const fresh: MarketSample[] = [...eventSamples];
   if (live && live.ptPrice > 0n) {
     fresh.push({ t: nowSecs, ptPrice: live.ptPrice, impliedApy: live.impliedApy });
   }
 
-  const samples = merge(loadStored(), fresh);
-  saveStored(samples);
+  const samples = merge(loadStored(key), fresh);
+  saveStored(samples, key);
 
   const windowSecs = samples.length >= 2 ? samples[samples.length - 1].t - samples[0].t : 0;
   return {

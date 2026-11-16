@@ -76,7 +76,46 @@ try {
   assert.equal(m.pct(35_000_000_000n), '3.50%');
   assert.equal(m.pct(0n), '0.00%');
 
-  console.log('PASS: proportional adds match the contract to the stroop, every market error is mapped, formatting.');
+  // ---- solveYtFace: budget → largest face whose cost fits ---------------------------------------
+  // A convex cost curve, like the AMM's: price per unit of face rises with size (price impact).
+  const convex = (perFace, impact, limit) => async (face) => {
+    if (face > limit) return 0n; // the pool cannot fill it: no quote
+    const f = Number(face);
+    return BigInt(Math.ceil(f * perFace * (1 + impact * f)));
+  };
+  for (const [perFace, impact, limit, budget] of [
+    [0.004, 1e-12, 10n ** 13n, 1_000_000n],
+    [0.004, 1e-10, 10n ** 13n, 50_000_000n],
+    [0.02, 5e-11, 10n ** 13n, 3_000_000_000n],
+    [0.004, 1e-12, 2_000_000_000n, 50_000_000n], // pool-limited: the budget cannot all be used
+  ]) {
+    const q = convex(perFace, impact, limit);
+    const { face, cost } = await m.solveYtFace(budget, q);
+    assert.ok(face > 0n, `fills something for budget ${budget}`);
+    assert.equal(cost, await q(face), 'reported cost is the quote for the returned face');
+    assert.ok(cost <= budget, `never over budget: ${cost} > ${budget}`);
+    if (limit === 10n ** 13n) assert.ok(cost * 1000n >= budget * 990n, `uses ≥99% of the budget: ${cost} of ${budget}`);
+  }
+  assert.deepEqual(await m.solveYtFace(0n, async () => 1n), { face: 0n, cost: 0n });
+  assert.deepEqual(await m.solveYtFace(100n, async () => 0n), { face: 0n, cost: 0n }, 'no quote at all → nothing');
+
+  // ---- splitAdvice: Blend's calibration (2.15 bps per 1% of the smaller side, 0.1% floor) ------
+  const pool = { ptReserve: 1_000_000_000n, assetReserveUsd: 2_000_000_000n };
+  assert.equal(m.splitAdvice(10_000_000n, pool), null, '1% of pool (2.15 bps) stays silent');
+  const big = m.splitAdvice(100_000_000n, pool);
+  assert.deepEqual(big, { pctOfPool: 10, estimatedGainBps: 21, slices: 5 }, '10% of the smaller side');
+  assert.equal(m.splitAdvice(100_000_000n, null), null);
+
+  // ---- fee and face conversions ------------------------------------------------------------------
+  const now = 1_800_000_000;
+  assert.equal(m.feePct(1_000_000_000n, now, now), 0, 'no time left, no fee');
+  assert.ok(Math.abs(m.feePct(1_000_000_000n, now + 365 * 86400, now) - 0.10005) < 1e-4, '0.10%/yr for a year');
+  // factor for $1.08: one USTRY is $1.08 of face, rounded down as the series does.
+  const factor = (10n ** 8n * 10n ** 18n + 108_000_000n - 1n) / 108_000_000n;
+  assert.equal(m.ustryToFace(10_000_000n, factor), 10_799_999n);
+  assert.equal(m.ustryToFace(5n, 0n), 0n);
+
+  console.log('PASS: proportional adds match the contract to the stroop, every market error is mapped, YT budget solver, split advice, fee, formatting.');
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

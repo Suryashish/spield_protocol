@@ -1,0 +1,731 @@
+import { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowDown, Layers, Loader2, TrendingUp, Wallet } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { InfoTooltip } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import { useNav } from '@/context/NavContext';
+import { useToast } from '@/context/ToastContext';
+import { addr, readContract } from '@/lib/soroban';
+import { quantity, units } from '@/lib/ustry';
+import {
+  CONVERSION,
+  USTRY_ISSUER,
+  addConversionTrustlines,
+  conversionQuote,
+  executeConversion,
+  missingTrustlines,
+  swapAsset,
+} from '@/lib/ustry-conversion';
+import {
+  DEFAULT_SLIPPAGE_BPS,
+  SLIPPAGE_CHOICES_BPS,
+  quoteBuyYtFace,
+  quoteTrade,
+  slippageBound,
+  solveYtFace,
+  splitAdvice,
+  ustryToFace,
+  writeTrade,
+  type TradeAsset,
+  type TradeKind,
+} from '@/lib/ustry-market';
+import AmountField from '../sections/AmountField';
+import AssetPicker, { type PickerOption } from './AssetPicker';
+import type { UstryDashboardModel } from './useUstryDashboard';
+import type { UstryMarketModel } from './useUstryMarket';
+
+type Mode = 'buyPt' | 'sellPt' | 'buyYt' | 'sellYt';
+type Side = 'buy' | 'sell';
+type Leg = 'pt' | 'yt';
+
+/** Same two questions as the Blend trade panel: which asset, then which direction. */
+const LEGS: { id: Leg; label: string; blurb: string }[] = [
+  { id: 'pt', label: 'PT', blurb: 'Fixed-rate principal' },
+  { id: 'yt', label: 'YT', blurb: 'Variable yield' },
+];
+
+const SIDES: { id: Side; label: string; hint: Record<Leg, string> }[] = [
+  { id: 'buy', label: 'Buy', hint: { pt: 'Lock a fixed return', yt: 'Leveraged on yield' } },
+  { id: 'sell', label: 'Sell', hint: { pt: 'Exit before maturity', yt: 'Take yield off the table' } },
+];
+
+const modeOf = (side: Side, leg: Leg): Mode => `${side}${leg === 'pt' ? 'Pt' : 'Yt'}` as Mode;
+const KIND: Record<Mode, TradeKind> = {
+  buyPt: 'buy_pt',
+  sellPt: 'sell_pt',
+  buyYt: 'buy_yt',
+  sellYt: 'sell_yt',
+};
+
+const NAME: Record<TradeAsset, string> = { ustry: 'USTRY', usdc: 'USDC', sustry: 'sUSTRY' };
+const PAY_OPTIONS: PickerOption<TradeAsset>[] = [
+  { id: 'ustry', name: 'USTRY', note: 'Direct, one signature' },
+  { id: 'usdc', name: 'USDC', note: 'Swapped on the Stellar DEX first' },
+  { id: 'sustry', name: 'sUSTRY', note: 'Withdrawn from your receipts first' },
+];
+const RECEIVE_OPTIONS: PickerOption<TradeAsset>[] = [
+  { id: 'ustry', name: 'USTRY', note: 'Direct, one signature' },
+  { id: 'usdc', name: 'USDC', note: 'Swapped on the Stellar DEX after' },
+  { id: 'sustry', name: 'sUSTRY', note: 'Deposited as receipts after' },
+];
+const ASSET_KEY = 'spield.ustry.tradeAsset';
+const savedAsset = (): TradeAsset => {
+  try {
+    const v = localStorage.getItem(ASSET_KEY);
+    return v === 'usdc' || v === 'sustry' || v === 'ustry' ? v : 'ustry';
+  } catch {
+    return 'ustry';
+  }
+};
+
+const amountOf = (value: string) => {
+  try {
+    return quantity(value);
+  } catch {
+    return 0n;
+  }
+};
+/** Token units (7 decimals) for display, like the Blend panel's `fmtTok`. */
+const fmtTok = (v: bigint) =>
+  (Number(v) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 6 });
+const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** What one quote produced, keyed by every input it depended on. */
+type Quote = {
+  key: string;
+  /** buyPt: PT out. buyYt: YT face delivered. Sells: the chosen asset out. */
+  out: bigint;
+  /** buyYt only: what the wallet is charged, in the pay asset. */
+  cost: bigint;
+  /** buyYt only: the YT face requested from the contract (it delivers `out` ≥ this). */
+  face: bigint;
+  /** USTRY entering the trade (buys) or leaving it (sells). */
+  ustry: bigint;
+  /** PT face the curve trades — what the large-trade guidance measures. */
+  notionalFace: bigint;
+  error: string;
+};
+
+/**
+ * **USTRY PT/YT trading**, laid out exactly as the Blend trade panel (`SrTradePanel`): asset, then
+ * direction, one amount, a "you receive" preview, slippage, one action.
+ *
+ * The market settles in USTRY. The asset picker lets people pay with — or be paid in — USTRY, USDC
+ * or sUSTRY receipts:
+ * * **USTRY** is one signature.
+ * * **USDC** adds a Stellar DEX swap (a classic path payment cannot share a transaction with a
+ *   contract call), through the same NAV-bounded conversion the Deposit page uses.
+ * * **sUSTRY** adds a receipt withdrawal before a buy, or a receipt deposit after a sale.
+ * The extra signature is said up front, and the button counts "1 of 2" while it runs.
+ *
+ * As on Blend, a YT buy is entered as a **budget**: the contract names the YT face (it is
+ * exact-output), so the panel solves the largest face whose cost fits, holding back the slippage
+ * allowance, and only converts what that costs.
+ */
+export default function UstryTradePanel({
+  model: m,
+  market,
+}: {
+  model: UstryDashboardModel;
+  market: UstryMarketModel;
+}) {
+  const { navigate } = useNav();
+  const { push, update } = useToast();
+  const [side, setSide] = useState<Side>('buy');
+  const [leg, setLeg] = useState<Leg>('pt');
+  const [amount, setAmount] = useState('');
+  const [asset, setAssetState] = useState<TradeAsset>(savedAsset);
+  const [slippageBps, setSlippageBps] = useState<bigint>(DEFAULT_SLIPPAGE_BPS);
+  const [result, setResult] = useState<Quote | null>(null);
+  const [step, setStep] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [working, setWorking] = useState(false);
+
+  const d = market.data;
+  const mode = modeOf(side, leg);
+  const buying = side === 'buy';
+  const matured = m.matured;
+  const factor = m.data?.state.factor ?? 0n;
+  const nav = m.data?.latest ?? null;
+  const usdc = swapAsset('USDC', CONVERSION.usdc[0].issuer);
+  const ustry = swapAsset('USTRY', USTRY_ISSUER);
+
+  const entered = amountOf(amount);
+  const amountValid = entered > 0n;
+
+  // Balances. USDC is the dashboard's own read of the default conversion asset.
+  const usdcBal =
+    m.usdcBalances.address === m.address && m.usdcBalances.primary !== null ? m.usdcBalances.primary : null;
+  const assetBalances: Record<TradeAsset, bigint | null> = {
+    ustry: m.address && d ? d.walletAsset : null,
+    usdc: m.address ? usdcBal : null,
+    sustry: m.address && m.data ? m.data.holding.receipt : null,
+  };
+  const payBalance = buying
+    ? assetBalances[asset]
+    : m.address && m.data
+      ? leg === 'pt'
+        ? m.data.holding.pt
+        : m.data.holding.yt
+      : null;
+  const payToken = buying ? NAME[asset] : leg.toUpperCase();
+  const getToken = buying ? leg.toUpperCase() : NAME[asset];
+  const overBalance = amountValid && payBalance !== null && entered > payBalance;
+
+  function setAsset(next: TradeAsset) {
+    setAssetState(next);
+    setActionError('');
+    try {
+      localStorage.setItem(ASSET_KEY, next);
+    } catch {
+      /* optional */
+    }
+  }
+  const resetEntry = () => {
+    setAmount('');
+    setActionError('');
+  };
+
+  // ---------------------------------------------------------------- quoting
+
+  /** USTRY a USDC amount buys now (NAV-checked), or the amount itself for USTRY and sUSTRY. */
+  async function ustryFor(pay: bigint): Promise<bigint> {
+    if (asset !== 'usdc') return pay;
+    const q = await conversionQuote(m.address ?? '', m.activeSeries.id, usdc, ustry, pay, nav);
+    return q.output;
+  }
+  /** What `ustryOut` USTRY becomes in the chosen asset. */
+  async function outOf(ustryOut: bigint): Promise<bigint> {
+    if (asset !== 'usdc') return ustryOut;
+    const q = await conversionQuote(m.address ?? '', m.activeSeries.id, ustry, usdc, ustryOut, nav);
+    return q.output;
+  }
+  /** Largest YT face for a USTRY budget, holding back the slippage allowance; and its max-in. */
+  async function ytSize(budget: bigint) {
+    const target = (budget * 10_000n) / (10_000n + slippageBps);
+    const { face, cost } = await solveYtFace(target, (f) => quoteTrade(d!.market, 'buy_yt', f));
+    const maxIn = face > 0n ? [budget, cost + (cost * slippageBps) / 10_000n + 1n].reduce((a, b) => (a < b ? a : b)) : 0n;
+    return { face, cost, maxIn };
+  }
+
+  const quoteKey =
+    d && amountValid ? `${mode}:${asset}:${entered}:${slippageBps}:${d.readAt}:${m.address ?? ''}` : null;
+  const quote = result && result.key === quoteKey ? result : null;
+  const quoting = !!quoteKey && !quote;
+
+  useEffect(() => {
+    if (!quoteKey || !d) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const r: Quote = { key: quoteKey, out: 0n, cost: 0n, face: 0n, ustry: 0n, notionalFace: 0n, error: '' };
+      try {
+        if (mode === 'buyPt') {
+          r.ustry = await ustryFor(entered);
+          r.out = await quoteTrade(d.market, 'buy_pt', r.ustry);
+          r.notionalFace = ustryToFace(r.ustry, factor);
+        } else if (mode === 'buyYt') {
+          const budget = await ustryFor(entered);
+          const { face, maxIn } = await ytSize(budget);
+          r.ustry = maxIn;
+          r.face = face;
+          r.out = face > 0n ? await quoteBuyYtFace(d.market, face) : 0n;
+          r.notionalFace = r.out;
+          // Charged in the pay asset: only what the trade needs is converted.
+          r.cost = asset === 'usdc' && budget > 0n ? ceilDiv(entered * maxIn, budget) : maxIn;
+        } else {
+          r.ustry = await quoteTrade(d.market, KIND[mode], entered);
+          r.out = r.ustry > 0n ? await outOf(r.ustry) : 0n;
+          r.notionalFace = entered;
+        }
+      } catch (e) {
+        r.error = e instanceof Error ? e.message : 'Could not get a quote.';
+      }
+      if (!cancelled) setResult(r);
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // `ustryFor`, `outOf` and `ytSize` read only values already in the key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey]);
+
+  const advice = quote ? splitAdvice(quote.notionalFace, d) : null;
+
+  // ---------------------------------------------------------------- availability
+
+  const sustryDepositBlocked =
+    !buying &&
+    asset === 'sustry' &&
+    !!m.data &&
+    (m.data.paused ||
+      matured ||
+      (!!quote && m.data.state.receipts + m.data.state.backing + quote.ustry > m.data.cap));
+  const blocked: string | null = !d
+    ? (market.error ?? null)
+    : d.paused
+      ? 'The market is paused for trading.'
+      : !d.custodyOk
+        ? 'Trading is frozen: the pool holds less than its reserves (likely an issuer clawback).'
+        : mode === 'buyYt' && !d.ytEntryOpen
+          ? 'YT cannot be minted right now (NAV stale, below its previous high, or the series is paused or capped). PT trades and YT sales still work.'
+          : sustryDepositBlocked
+            ? 'The series is not taking sUSTRY deposits right now. Choose USTRY or USDC to receive.'
+            : null;
+
+  const noFill = amountValid && !quoting && !!quote && !quote.error && quote.out <= 0n;
+
+  // ---------------------------------------------------------------- execution
+
+  async function ensureTrustlines(assets: ReturnType<typeof swapAsset>[]) {
+    if (!m.address) return;
+    const missing = await missingTrustlines(m.address, assets);
+    if (!missing.length) return;
+    const toast = push({ kind: 'pending', title: 'Add asset trustlines', message: 'Confirm in your wallet…' });
+    try {
+      const r = await addConversionTrustlines(m.address, m.activeSeries.id, missing);
+      update(toast, { kind: 'success', title: 'Trustlines added', hash: r.hash, message: undefined });
+    } catch (e) {
+      update(toast, { kind: 'error', title: 'Trustline setup failed', message: String(e) });
+      throw e;
+    }
+  }
+  /** The wallet's USTRY, read from the token contract (current as soon as a transaction lands). */
+  const ustryBalance = (wallet: string) =>
+    readContract<bigint>(m.c.asset, 'balance', [addr(wallet)]);
+  /** Waits until the wallet holds at least `minimum` more USTRY than `before`. */
+  async function ustryReceived(wallet: string, before: bigint, minimum: bigint) {
+    let received = 0n;
+    for (let i = 0; i < 8; i++) {
+      const after = await ustryBalance(wallet);
+      received = after > before ? after - before : 0n;
+      if (received >= minimum) break;
+      await sleep(1000);
+    }
+    return received;
+  }
+
+  async function onSubmit() {
+    if (!m.address || !d || !quote || quote.error || quote.out <= 0n || working) return;
+    // The quote the user reviewed; later renders must not change what this run executes.
+    const reviewed = quote;
+    const wallet = m.address;
+    const series = m.activeSeries;
+    const two = asset !== 'ustry';
+    const of = two ? 2 : 1;
+    setWorking(true);
+    setActionError('');
+    try {
+      await ensureTrustlines(asset === 'usdc' ? [usdc, ustry] : [ustry]);
+      if (buying) {
+        // Step 1 (USDC / sUSTRY): turn only what the trade needs into USTRY.
+        let spend = entered;
+        if (mode === 'buyYt') spend = reviewed.ustry; // the max-in, not the whole budget
+        if (asset === 'usdc') {
+          const usdcIn = mode === 'buyYt' ? reviewed.cost : entered;
+          const before = await ustryBalance(wallet);
+          const conv = await conversionQuote(wallet, series.id, usdc, ustry, usdcIn, nav);
+          setStep(`1 of ${of}`);
+          if (!(await m.run('Swap USDC for USTRY', () => executeConversion(wallet, conv))))
+            throw new Error('The USDC swap did not go through. Nothing was traded.');
+          spend = await ustryReceived(wallet, before, conv.minimum);
+          if (spend < conv.minimum)
+            throw new Error('The swap succeeded, but the USTRY is not visible yet. It is in your wallet: refresh, then pay with USTRY.');
+        } else if (asset === 'sustry') {
+          setStep(`1 of ${of}`);
+          if (!(await m.transact('Withdraw sUSTRY to USTRY', 'withdraw_receipts', spend)))
+            throw new Error('The sUSTRY withdrawal did not go through. Nothing was traded.');
+        }
+        // Final step: the trade itself, sized on the USTRY actually in hand.
+        setStep(two ? `2 of ${of}` : null);
+        const ok =
+          mode === 'buyPt'
+            ? await m.run('Buy PT with USTRY', async () => {
+                const { bound } = await slippageBound(d.market, 'buy_pt', spend, wallet, slippageBps);
+                return writeTrade(series, wallet, 'buy_pt', spend, bound);
+              })
+            : await m.run('Buy YT with USTRY', async () => {
+                // USTRY and sUSTRY put exactly the quoted max-in in hand, so the trade requests
+                // exactly the face shown. A USDC fill can differ from its quote, so it re-sizes on
+                // the USTRY actually received.
+                const { face, maxIn } =
+                  asset === 'usdc' ? await ytSize(spend) : { face: reviewed.face, maxIn: reviewed.ustry };
+                if (face <= 0n) throw new Error('No fillable YT size for that budget — try less.');
+                return writeTrade(series, wallet, 'buy_yt', face, maxIn);
+              });
+        if (!ok)
+          throw new Error(
+            two ? `The trade did not go through. Your ${NAME[asset]} is now USTRY in your wallet: pay with USTRY to finish.` : 'The trade did not go through.',
+          );
+      } else {
+        // Step 1: sell PT/YT for USTRY.
+        const before = await ustryBalance(wallet);
+        setStep(two ? `1 of ${of}` : null);
+        const sold = await m.run(`Sell ${leg.toUpperCase()} for USTRY`, async () => {
+          const { bound } = await slippageBound(d.market, KIND[mode], entered, wallet, slippageBps);
+          return writeTrade(series, wallet, KIND[mode], entered, bound);
+        });
+        if (!sold) throw new Error('The sale did not go through.');
+        if (two) {
+          // Step 2: turn the USTRY received into the chosen asset.
+          const received = await ustryReceived(wallet, before, 1n);
+          if (received <= 0n)
+            throw new Error('The sale succeeded, but the USTRY is not visible yet. It is in your wallet.');
+          setStep(`2 of ${of}`);
+          const ok =
+            asset === 'sustry'
+              ? await m.transact('Deposit USTRY into sUSTRY', 'deposit', received)
+              : await m.run('Swap USTRY for USDC', async () =>
+                  executeConversion(wallet, await conversionQuote(wallet, series.id, ustry, usdc, received, nav)),
+                );
+          if (!ok)
+            throw new Error(`The sale succeeded and paid USTRY, but the ${asset === 'sustry' ? 'sUSTRY deposit' : 'USDC swap'} did not. The USTRY is in your wallet.`);
+        }
+      }
+      setAmount('');
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'The trade could not finish.');
+    } finally {
+      setStep(null);
+      setWorking(false);
+      void m.refresh();
+    }
+  }
+
+  // ---------------------------------------------------------------- view
+
+  const busy = working || m.busy;
+  const days = d ? Math.max(0, Math.ceil((d.expiry - m.clock / 1000) / 86400)) : 0;
+  const leverage =
+    mode === 'buyYt' && quote && quote.out > 0n && quote.ustry > 0n
+      ? Number(quote.out) / Number(ustryToFace(quote.ustry, factor))
+      : 0;
+  const receiveDisplay = !amountValid
+    ? '—'
+    : quote?.error
+      ? 'no quote'
+      : quote && quote.out > 0n
+        ? fmtTok(quote.out)
+        : 'no quote';
+  const fixedReturn =
+    mode === 'buyPt' && quote && quote.out > 0n ? quote.out - ustryToFace(quote.ustry, factor) : 0n;
+  const guidance =
+    asset === 'ustry'
+      ? 'One signature, straight from USTRY — the market settles in USTRY directly.'
+      : asset === 'usdc'
+        ? buying
+          ? 'Two signatures: swap USDC for USTRY on the Stellar DEX, then trade. A DEX swap cannot share a transaction with a contract call.'
+          : 'Two signatures: trade for USTRY, then swap it for USDC on the Stellar DEX.'
+        : buying
+          ? 'Two signatures: withdraw sUSTRY to USTRY, then trade.'
+          : 'Two signatures: trade for USTRY, then deposit it as sUSTRY.';
+
+  return (
+    <Card className="flex h-full flex-col" data-tour="ustry-trade-panel">
+      <CardHeader>
+        <CardTitle className="flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <Layers className="h-4 w-4" aria-hidden />
+            Trade — PT / YT
+          </span>
+          <InfoTooltip title="Trade Guidance" content={guidance} />
+        </CardTitle>
+        <CardDescription>
+          {d ? (
+            <>
+              {(Number(d.impliedApy) / 1e10).toFixed(2)}% implied APY · PT{' '}
+              {(Number(d.ptPrice) / 1e12).toFixed(4)} · {matured ? 'matured' : `${days}d to expiry`}
+            </>
+          ) : market.error ? (
+            'Market unavailable'
+          ) : (
+            'Loading market…'
+          )}
+        </CardDescription>
+      </CardHeader>
+
+      <CardContent className="flex flex-1 flex-col gap-4">
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1" role="tablist" aria-label="Asset">
+          {LEGS.map((a) => {
+            const active = leg === a.id;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                disabled={matured}
+                onClick={() => {
+                  setLeg(a.id);
+                  resetEntry();
+                }}
+                className={cn(
+                  'rounded-md px-3 py-2 transition',
+                  active ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+                  matured && 'cursor-not-allowed opacity-40 hover:text-muted-foreground',
+                )}
+              >
+                <span className="block text-sm font-semibold">{a.label}</span>
+                <span className="block text-[10px] opacity-70">{a.blurb}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1" role="tablist" aria-label="Direction">
+          {SIDES.map((sd) => {
+            const active = side === sd.id;
+            return (
+              <button
+                key={sd.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                disabled={matured}
+                onClick={() => {
+                  setSide(sd.id);
+                  resetEntry();
+                }}
+                className={cn(
+                  'rounded-md px-2 py-1.5 text-left transition',
+                  active
+                    ? sd.id === 'buy'
+                      ? 'bg-background text-emerald-500 shadow-sm'
+                      : 'bg-background text-amber-500 shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                  matured && 'cursor-not-allowed opacity-40 hover:text-muted-foreground',
+                )}
+              >
+                <span className="block text-xs font-medium">
+                  {sd.label} {leg.toUpperCase()}
+                </span>
+                <span className="block text-[10px] opacity-70">{sd.hint[leg]}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {matured && (
+          <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden />
+              <span>
+                This series has matured, so the market is closed. Your PT is not stuck — once the
+                series finalizes it redeems for its <strong>USTRY</strong>, with no slippage and no
+                liquidity required.
+              </span>
+            </div>
+            <Button size="sm" className="w-full" onClick={() => navigate('deposit')}>
+              Redeem PT in Deposit
+            </Button>
+          </div>
+        )}
+
+        <AmountField
+          label={mode === 'buyYt' ? `You spend (${NAME[asset]} max budget)` : `You pay (${payToken})`}
+          value={amount}
+          onChange={(v) => {
+            setAmount(v);
+            setActionError('');
+          }}
+          balance={payBalance !== null ? fmtTok(payBalance) : undefined}
+          onMax={payBalance !== null && payBalance > 0n ? () => setAmount(units(payBalance)) : undefined}
+          tokenControl={
+            buying ? (
+              <AssetPicker<TradeAsset>
+                label="Pay with"
+                value={asset}
+                onChange={(next) => {
+                  setAsset(next);
+                  setAmount('');
+                }}
+                balances={assetBalances}
+                options={PAY_OPTIONS}
+                disabled={busy}
+              />
+            ) : undefined
+          }
+          token={buying ? undefined : payToken}
+          invalid={overBalance}
+        />
+
+        <div className="flex justify-center">
+          <ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden />
+        </div>
+
+        <div className="rounded-lg border bg-muted/30 p-3 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              {/* On a sale the picker beside the figure names the asset. */}
+              <span>{buying ? `You receive (${getToken})` : 'You receive'}</span>
+              {mode === 'sellYt' && (
+                <InfoTooltip
+                  content="Selling credits the yield you have already earned rather than paying it out — it stays claimable on Yield, and the sale cannot strand it."
+                  size={12}
+                />
+              )}
+            </span>
+            <span className="flex items-center gap-2">
+              <span className="font-medium tabular-nums">
+                {quoting ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : receiveDisplay}
+              </span>
+              {!buying && (
+                <AssetPicker<TradeAsset>
+                  label="Receive in"
+                  value={asset}
+                  onChange={setAsset}
+                  balances={assetBalances}
+                  options={RECEIVE_OPTIONS}
+                  disabled={busy}
+                />
+              )}
+            </span>
+          </div>
+
+          {mode === 'buyYt' && quote && leverage > 0 && (
+            <div className="mt-2.5 space-y-2 text-xs">
+              <div className="flex items-center gap-1.5 font-medium text-emerald-500">
+                <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span>{leverage.toFixed(1)}× notional yield multiplier (0 liquidation risk)</span>
+              </div>
+              <p className="leading-normal text-muted-foreground">
+                Receiving <strong className="text-foreground">{fmtTok(quote.out)} YT</strong>: collects
+                100% of the NAV growth on <strong className="text-foreground">${fmtTok(quote.out)}</strong>{' '}
+                of USTRY face for {days} days.
+              </p>
+              <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-foreground">
+                <div className="flex items-center justify-between font-medium">
+                  <span>Actual cost to your wallet:</span>
+                  <span className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {fmtTok(quote.cost)} {NAME[asset]}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
+                  Includes your {Number(slippageBps) / 100}% slippage allowance; any part the trade
+                  does not use comes back as USTRY in the same transaction.
+                  {quote.cost * 100n < entered * 90n &&
+                    ` The pool can currently fill only this much of your ${fmtTok(entered)} ${NAME[asset]} budget; the rest stays in your wallet.`}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {mode === 'buyPt' && fixedReturn > 0n && amountValid && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              ${fmtTok(fixedReturn)} of fixed return at the series&apos; high-water NAV, locked in now
+              and paid in USTRY at maturity.
+            </p>
+          )}
+
+          {quote?.error && amountValid && <p className="mt-2 text-xs text-ember-text">{quote.error}</p>}
+
+          {noFill && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              The pool cannot fill that size right now. Try a smaller amount — this is a liquidity
+              limit, not a problem with your position.
+            </p>
+          )}
+        </div>
+
+        {overBalance && (
+          <p className="text-xs text-destructive">That is more {payToken} than this wallet holds.</p>
+        )}
+
+        {advice && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs leading-relaxed">
+            <div className="mb-1 flex items-center gap-2 font-medium text-foreground">
+              <TrendingUp className="h-3.5 w-3.5 text-amber-500" aria-hidden />
+              Large trade — splitting it would get a better price
+            </div>
+            {advice.pctOfPool <= 20 ? (
+              <p className="text-muted-foreground">
+                This is <strong className="text-foreground">{advice.pctOfPool.toFixed(1)}%</strong> of the
+                pool. Doing it in <strong className="text-foreground">{advice.slices} smaller trades</strong>{' '}
+                should gain roughly{' '}
+                <strong className="text-foreground">{(advice.estimatedGainBps / 100).toFixed(2)}%</strong>,
+                because a single large fill is priced at the rate it leaves behind rather than the
+                average rate along the way. More than about five pieces adds very little.
+              </p>
+            ) : (
+              // The 2.15 bps-per-1% rule was measured up to 20% of the pool; past that it would
+              // extrapolate into numbers that mean nothing, so say what is true instead.
+              <p className="text-muted-foreground">
+                This is more than <strong className="text-foreground">20%</strong> of the pool, so one
+                fill moves the price a long way. Split it into smaller trades, or trade less until
+                the pool is deeper — the quote above already includes the full price impact.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <span>Max slippage</span>
+            <InfoTooltip
+              content="The transaction will automatically revert rather than executing if the execution price drifts beyond this threshold."
+              size={11}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {SLIPPAGE_CHOICES_BPS.map((bps) => (
+              <button
+                key={String(bps)}
+                type="button"
+                onClick={() => setSlippageBps(bps)}
+                className={
+                  bps === slippageBps
+                    ? 'rounded-md border border-brand/60 bg-brand/10 px-2 py-1 font-medium text-brand-text tabular-nums'
+                    : 'rounded-md border border-border px-2 py-1 text-muted-foreground tabular-nums hover:border-brand/40'
+                }
+              >
+                {Number(bps) / 100}%
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {blocked && amountValid && <p className="text-xs leading-relaxed text-ember-text">{blocked}</p>}
+        {actionError && <p className="text-xs leading-relaxed text-destructive">{actionError}</p>}
+
+        <div className="mt-auto space-y-2">
+          {!m.address ? (
+            <Button className="w-full" onClick={m.openWalletPicker} disabled={m.connecting}>
+              <Wallet className="mr-2 h-4 w-4" aria-hidden />
+              Connect wallet
+            </Button>
+          ) : !m.onCorrectNetwork ? (
+            <Button className="w-full" disabled variant="secondary">
+              Switch your wallet network
+            </Button>
+          ) : (
+            <Button
+              className="w-full"
+              onClick={() => void onSubmit()}
+              disabled={
+                busy ||
+                !d ||
+                !amountValid ||
+                quoting ||
+                noFill ||
+                !!quote?.error ||
+                overBalance ||
+                matured ||
+                !!blocked
+              }
+            >
+              {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden /> : null}
+              {busy && step
+                ? `Signature ${step}…`
+                : mode === 'buyYt' && quote && quote.out > 0n
+                  ? `Buy ${fmtTok(quote.out)} YT for ${fmtTok(quote.cost)} ${NAME[asset]}`
+                  : `${buying ? 'Buy' : 'Sell'} ${leg.toUpperCase()}`}
+            </Button>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

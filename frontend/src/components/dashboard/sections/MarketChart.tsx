@@ -51,6 +51,30 @@ const fmtAdaptivePct = (frac: number | null): string => {
 };
 
 /**
+ * Everything the chart card draws, independent of which market it comes from. The Blend dashboard
+ * fills it from `ProtocolContext`; a USTRY series fills it from its own PT/USTRY market.
+ */
+export type MarketChartData = {
+  loading: boolean;
+  history: MarketHistory | null;
+  /** Implied APY, percent. */
+  apyPct: number;
+  /** PT price, per unit of face (1.0 = par). */
+  ptPrice: number;
+  /** Pool value in dollars: the non-PT side plus PT marked at its price. */
+  tvlUsd: number;
+  hasLiquidity: boolean;
+  /** Under the liquidity figure, e.g. "1,234.5 PT · 1,000.0 USDC". */
+  reserveHint?: string;
+  /** Unix seconds; the "Matures" stat shows a dash without it. */
+  maturity?: number;
+  /** Appended to the days-left hint, e.g. "0.30% fee". */
+  feeHint?: string;
+  /** What the PT price is denominated in, for the tooltip and caption ("USDC", "USD"). */
+  priceUnit: string;
+};
+
+/**
  * Market chart — live PT price (and implied APY) over time, the dynamic rate the time-decay AMM
  * discovers. Every point is a value the chain reported: the pool mid (`pt_price`) sampled each load
  * + executed prices reconstructed from `Swap` events, persisted in localStorage so the series grows.
@@ -58,36 +82,19 @@ const fmtAdaptivePct = (frac: number | null): string => {
  * The chart card also folds in the key market stats (implied APY, PT price, liquidity, maturity), so
  * the Markets page leads with one prominent visual instead of a separate stat strip.
  */
-const MarketChart = () => {
-  const { lastUpdated, marketStats: m } = useProtocol();
-  const [history, setHistory] = useState<MarketHistory | null>(null);
-  const [loading, setLoading] = useState(true);
+export const MarketChartView = ({
+  loading,
+  history,
+  apyPct,
+  ptPrice,
+  tvlUsd,
+  hasLiquidity,
+  reserveHint,
+  maturity,
+  feeHint,
+  priceUnit,
+}: MarketChartData) => {
   const [series, setSeries] = useState<Series>('price');
-
-  useEffect(() => {
-    if (!lastUpdated) return;
-    let cancelled = false;
-    // Legitimate data-fetch effect; the terminal state is set in the async callbacks.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true);
-    getMarketHistory(
-      Math.floor(Date.now() / 1000),
-      m ? { ptPrice: m.ptPrice, impliedApy: m.impliedApy } : null,
-    )
-      .then((h) => {
-        if (!cancelled) {
-          setHistory(h);
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Re-pull once after a completed protocol refresh so a fresh point lands.
-  }, [lastUpdated, m]);
 
   const { data, spanLabel, intraday, hasEnough } = useMemo(() => {
     const samples = history?.samples ?? [];
@@ -112,23 +119,6 @@ const MarketChart = () => {
     return { data, spanLabel, intraday: secs < 36 * 3600, hasEnough: true };
   }, [history, series]);
 
-  if (!MARKET_DEPLOYED) {
-    return (
-      <Card className="flex items-start gap-2 well rounded-xl p-4 text-xs text-muted-foreground">
-        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-        <span>
-          The Market AMM isn&apos;t deployed yet. Run{' '}
-          <span className="font-mono">scripts/deploy_testnet.sh</span> and paste the printed market
-          address into <span className="font-mono">config.ts</span>.
-        </span>
-      </Card>
-    );
-  }
-
-  const apyPct = impliedApyPct(m);
-  const ptPrice = m ? fromScalar12(m.ptPrice) : 0;
-  const tvl = poolValueUsd(m);
-  const hasLiquidity = !!m && (m.ptReserve > 0n || m.usdcReserve > 0n);
   // The market's forward rate is the ember — the same hue the landing
   // page's rate drifts in before it locks. Realized/PT price is the green.
   const accent = series === 'apy' ? 'var(--ember)' : 'var(--brand)';
@@ -158,14 +148,14 @@ const MarketChart = () => {
           <Stat
             icon={<Droplets size={13} className="text-usdc-text" />}
             label="Liquidity"
-            value={loading ? '—' : formatUsd(BigInt(Math.round(tvl * 1e7)))}
-            hint={m ? `${formatAmount(m.ptReserve, 1)} PT · ${formatAmount(m.usdcReserve, 1)} USDC` : undefined}
+            value={loading ? '—' : formatUsd(BigInt(Math.round(tvlUsd * 1e7)))}
+            hint={reserveHint}
           />
           <Stat
             icon={<Clock size={13} className="text-ember-text" />}
             label="Matures"
-            value={m ? fmtMaturity(m.maturity) : '—'}
-            hint={m ? `${daysLeft(m.maturity)}d · ${(m.feeBps / 100).toFixed(2)}% fee` : undefined}
+            value={maturity ? fmtMaturity(maturity) : '—'}
+            hint={maturity ? `${daysLeft(maturity)}d${feeHint ? ` · ${feeHint}` : ''}` : undefined}
           />
         </div>
       </CardHeader>
@@ -256,7 +246,7 @@ const MarketChart = () => {
                     const n = typeof value === 'number' ? value : Number(value);
                     return series === 'apy'
                       ? [fmtAdaptivePct(n / 100), 'Implied APY']
-                      : [`${n.toFixed(4)} USDC`, 'PT Price'];
+                      : [`${n.toFixed(4)} ${priceUnit}`, 'PT Price'];
                   }}
                 />
                 <Area
@@ -274,7 +264,7 @@ const MarketChart = () => {
               <span>
                 {series === 'price' ? (
                   <>
-                    PT price (USDC per PT) over {spanLabel} of observations — the pool mid, drifting
+                    PT price ({priceUnit} per PT) over {spanLabel} of observations — the pool mid, drifting
                     toward <span className="font-medium text-foreground">1.00 (par)</span> as maturity
                     nears. The discount below par is the fixed yield a buyer locks in.
                   </>
@@ -290,6 +280,66 @@ const MarketChart = () => {
         )}
       </CardContent>
     </Card>
+  );
+};
+
+/** The Blend dashboard's chart: the active SR market, fed from `ProtocolContext`. */
+const MarketChart = () => {
+  const { lastUpdated, marketStats: m } = useProtocol();
+  const [history, setHistory] = useState<MarketHistory | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!lastUpdated) return;
+    let cancelled = false;
+    // Legitimate data-fetch effect; the terminal state is set in the async callbacks.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoading(true);
+    getMarketHistory(
+      Math.floor(Date.now() / 1000),
+      m ? { ptPrice: m.ptPrice, impliedApy: m.impliedApy } : null,
+    )
+      .then((h) => {
+        if (!cancelled) {
+          setHistory(h);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Re-pull once after a completed protocol refresh so a fresh point lands.
+  }, [lastUpdated, m]);
+
+  if (!MARKET_DEPLOYED) {
+    return (
+      <Card className="flex items-start gap-2 well rounded-xl p-4 text-xs text-muted-foreground">
+        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+        <span>
+          The Market AMM isn&apos;t deployed yet. Run{' '}
+          <span className="font-mono">scripts/deploy_testnet.sh</span> and paste the printed market
+          address into <span className="font-mono">config.ts</span>.
+        </span>
+      </Card>
+    );
+  }
+
+  return (
+    <MarketChartView
+      loading={loading}
+      history={history}
+      apyPct={impliedApyPct(m)}
+      ptPrice={m ? fromScalar12(m.ptPrice) : 0}
+      tvlUsd={poolValueUsd(m)}
+      hasLiquidity={!!m && (m.ptReserve > 0n || m.usdcReserve > 0n)}
+      reserveHint={m ? `${formatAmount(m.ptReserve, 1)} PT · ${formatAmount(m.usdcReserve, 1)} USDC` : undefined}
+      maturity={m?.maturity}
+      feeHint={m ? `${(m.feeBps / 100).toFixed(2)}% fee` : undefined}
+      priceUnit="USDC"
+    />
   );
 };
 

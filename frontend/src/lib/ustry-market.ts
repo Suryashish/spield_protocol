@@ -15,8 +15,13 @@ import { addr, i128, readContract, simulateCall, u32, writeContract } from './so
 import { ustryContracts } from './ustry';
 
 export const SCALAR_12 = 1_000_000_000_000n;
-/** Default slippage tolerance for trades, bps. */
-export const DEFAULT_SLIPPAGE_BPS = 50n;
+/** Default slippage tolerance for trades, bps — the Blend trade panel's default. */
+export const DEFAULT_SLIPPAGE_BPS = 100n;
+/** The slippage settings the trade panel offers, as on the Blend panel. */
+export const SLIPPAGE_CHOICES_BPS = [10n, 50n, 100n, 300n, 500n] as const;
+
+/** What a trade is paid with (buy) or paid out in (sell). PT and YT are always the other side. */
+export type TradeAsset = 'ustry' | 'usdc' | 'sustry';
 
 export type UstryMarketSnapshot = {
   market: string;
@@ -37,6 +42,10 @@ export type UstryMarketSnapshot = {
   totalShares: bigint;
   lp: { shares: bigint; pt: bigint; asset: bigint };
   walletAsset: bigint;
+  /** Annualized fee root, SCALAR_12. */
+  lnFeeRoot: bigint;
+  /** Unix seconds; the market stops trading here. */
+  expiry: number;
   readAt: number;
 };
 
@@ -51,7 +60,7 @@ export async function readUstryMarket(
   const c = ustryContracts(series);
   const market = c.market;
   if (!market) return null;
-  const [identity, reserves, assetReserveUsd, ptPrice, impliedApy, ytEntryOpen, custodyOk, paused, totalShares, lp, walletAsset] =
+  const [identity, reserves, assetReserveUsd, ptPrice, impliedApy, ytEntryOpen, custodyOk, paused, totalShares, lp, walletAsset, lnFeeRoot, expiry] =
     await Promise.all([
       Promise.all([
         readContract<string>(market, 'series'),
@@ -73,6 +82,8 @@ export async function readUstryMarket(
       address
         ? readContract<bigint>(c.asset, 'balance', [addr(address)])
         : Promise.resolve(0n),
+      readContract<bigint>(market, 'ln_fee_root'),
+      readContract<bigint>(market, 'expiry'),
     ]);
   // The market discovers its tokens from the series on chain; refuse to trade if the app's
   // configuration names a different series or token set.
@@ -92,8 +103,92 @@ export async function readUstryMarket(
     totalShares,
     lp: { shares: lp[0], pt: lp[1], asset: lp[2] },
     walletAsset,
+    lnFeeRoot,
+    expiry: Number(expiry),
     readAt: Date.now(),
   };
+}
+
+/** USTRY → USD face at `factor`, rounded down exactly as the series' `split` does. */
+export const ustryToFace = (amount: bigint, factor: bigint): bigint =>
+  factor > 0n ? (amount * 1_000_000_000_000_000_000n) / factor : 0n;
+
+/**
+ * The swap fee a trade pays right now, percent of the price: `exp(ln_fee_root × years) − 1`. It
+ * scales with time to maturity, which is why the chart shows it beside the days left.
+ */
+export function feePct(lnFeeRoot: bigint, expiry: number, nowSecs = Date.now() / 1000): number {
+  const years = Math.max(0, expiry - nowSecs) / (365 * 24 * 3600);
+  return (Math.exp((Number(lnFeeRoot) / Number(SCALAR_12)) * years) - 1) * 100;
+}
+
+/**
+ * **Large-trade guidance**, the Blend panel's ECO-01 rule on the same curve: one big fill is priced
+ * at the proportion it leaves behind, so splitting it gets a better average. Measured on the curve
+ * both markets share (`srmarket::economics_test::eco01…`): ≈ 2.15 bps of gain per 1% of the pool
+ * consumed, and five slices capture ~81% of it. `null` below a 0.1% gain — most trades say nothing.
+ *
+ * `notionalFace` is the PT face the curve trades. The reference is the smaller side of the pool,
+ * both measured in dollars of face, so a lopsided pool warns earlier (the safe direction).
+ */
+export type SplitAdvice = { pctOfPool: number; estimatedGainBps: number; slices: number };
+export function splitAdvice(
+  notionalFace: bigint,
+  s: Pick<UstryMarketSnapshot, 'ptReserve' | 'assetReserveUsd'> | null,
+): SplitAdvice | null {
+  if (!s || notionalFace <= 0n) return null;
+  const reference = s.ptReserve < s.assetReserveUsd ? s.ptReserve : s.assetReserveUsd;
+  if (reference <= 0n) return null;
+  const pctHundredths = (notionalFace * 10_000n) / reference;
+  const gainBps = (pctHundredths * 215n) / 10_000n;
+  if (gainBps < 10n) return null;
+  return { pctOfPool: Number(pctHundredths) / 100, estimatedGainBps: Number(gainBps), slices: 5 };
+}
+
+/**
+ * The largest YT face whose quoted cost fits `budget` USTRY, to within 0.5%. The contract names
+ * the face (it is exact-output), but people budget in tokens, so the panel inverts the quote — as
+ * Blend's `solveYtFaceForUsdc` does.
+ *
+ * Cost is monotonic in face but convex (price impact), so a single rescale can fit the budget and
+ * still leave much of it unused. The search keeps a bracket — the largest face known to fit and the
+ * smallest known not to (over budget, or unquotable because the pool cannot fill it) — rescaling
+ * until one side is known, then bisecting. At most 12 quotes. `{ face: 0n, cost: 0n }` when nothing
+ * fills.
+ */
+export async function solveYtFace(
+  budget: bigint,
+  quoteCost: (face: bigint) => Promise<bigint>,
+): Promise<{ face: bigint; cost: bigint }> {
+  if (budget <= 0n) return { face: 0n, cost: 0n };
+  const probe = 10_000_000n; // 1 dollar of face
+  const probeCost = await quoteCost(probe);
+  let lo = 0n;
+  let loCost = 0n;
+  let hi: bigint | null = null;
+  if (probeCost > 0n && probeCost <= budget) {
+    lo = probe;
+    loCost = probeCost;
+  } else {
+    hi = probe;
+  }
+  let face = probeCost > 0n ? (budget * probe) / probeCost : probe / 2n;
+  for (let i = 0; i < 12 && face > 0n; i++) {
+    if (face === lo || (hi !== null && face >= hi)) break;
+    const cost = await quoteCost(face);
+    if (cost > 0n && cost <= budget) {
+      lo = face;
+      loCost = cost;
+      if (cost * 1000n >= budget * 995n) break;
+      face = hi !== null ? (lo + hi) / 2n : (face * budget) / cost;
+    } else {
+      hi = face;
+      face =
+        lo > 0n ? (lo + hi) / 2n : cost <= 0n ? face / 2n : (face * budget * 999n) / (cost * 1000n);
+    }
+    if (hi !== null && hi - lo <= 1n) break;
+  }
+  return lo > 0n ? { face: lo, cost: loCost } : { face: 0n, cost: 0n };
 }
 
 export type TradeKind = 'buy_pt' | 'sell_pt' | 'buy_yt' | 'sell_yt';

@@ -47,7 +47,7 @@ const SUBTITLES: Record<string, string> = {
 };
 /** Subtitles for series that have a PT/USTRY pool deployed. */
 const MARKET_SUBTITLES: Record<string, string> = {
-  markets: 'Trade PT and YT against USTRY, and convert USDC to fund it.',
+  markets: 'Trade PT and YT, paying with — or paid in — USTRY, USDC or sUSTRY.',
   liquidity: 'Pair PT with USTRY to earn swap fees, PT’s pull to par and NAV growth.',
 };
 function marketExplainer(section: string): ExplainerConfig | null {
@@ -59,8 +59,8 @@ function marketExplainer(section: string): ExplainerConfig | null {
     steps: [
       {
         icon: Coins,
-        title: '1 · Hold USTRY',
-        body: 'The pool trades PT against USTRY itself. Holding USDC? Convert it on Markets first: a DEX conversion cannot share a transaction with a contract trade, so it is two signatures.',
+        title: '1 · Pay with USTRY, USDC or sUSTRY',
+        body: 'The pool trades PT against USTRY itself, so USTRY is one signature. Pick USDC and the app swaps it on the Stellar DEX first; pick sUSTRY and it withdraws your receipts first. Either adds one signature, because a DEX swap or receipt withdrawal cannot share a transaction with the trade. Selling works the same way in reverse.',
       },
       {
         icon: TrendingUp,

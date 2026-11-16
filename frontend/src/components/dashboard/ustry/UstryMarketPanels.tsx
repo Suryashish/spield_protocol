@@ -1,20 +1,12 @@
 /**
- * PT/YT trading and liquidity for a USTRY series, against `spield-ustry-market`.
+ * Liquidity for a USTRY series' PT/USTRY market (`spield-ustry-market`). Trading lives in
+ * `UstryTradePanel`, laid out as the Blend trade panel.
  *
- * Shown only when the selected series has a market deployment (`series.ustry.market`). Payments
- * are USTRY; PT and YT are USD face. A user holding USDC converts it on the panel beside this
- * one first — a classic DEX path payment cannot share a transaction with a contract call, so
- * USDC → PT/YT is honestly two signatures.
+ * Shown only when the selected series has a market deployment (`series.ustry.market`). The pool
+ * pairs PT (USD face) with USTRY tokens.
  */
-import { useEffect, useState } from 'react';
-import {
-  CalendarClock,
-  Droplets,
-  Layers,
-  Loader2,
-  Percent,
-  TrendingUp,
-} from 'lucide-react';
+import { useState } from 'react';
+import { Droplets, Layers, Loader2, Percent, TrendingUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import AmountField from '../sections/AmountField';
@@ -26,13 +18,8 @@ import {
   DEFAULT_SLIPPAGE_BPS,
   pct,
   proportionalAdd,
-  quoteBuyYtFace,
-  quoteTrade,
-  slippageBound,
   writeAddLiquidity,
   writeRemoveLiquidity,
-  writeTrade,
-  type TradeKind,
 } from '@/lib/ustry-market';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import type { UstryMarketModel } from './useUstryMarket';
@@ -46,215 +33,6 @@ const amountOf = (value: string) => {
     return 0n;
   }
 };
-export function UstryMarketStats({ model: m, market }: Props & { market: UstryMarketModel }) {
-  const d = market.data;
-  const days = Math.max(0, Math.ceil((m.activeSeries.expiry - m.clock / 1000) / 86400));
-  return (
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-      <StatTile
-        label="PT Price"
-        value={d && d.ptPrice > 0n ? (Number(d.ptPrice) / 1e12).toFixed(5) : '—'}
-        sub="High-water dollars per $1 face"
-        icon={TrendingUp}
-        tone="brand"
-        loading={!d && !market.error}
-        info="What one dollar of PT face costs, in dollars at the series' high-water NAV. It rises to 1.0 at maturity."
-      />
-      <StatTile
-        label="Implied APY"
-        value={d ? pct(d.impliedApy) : '—'}
-        sub="Implied NAV growth"
-        icon={Percent}
-        loading={!d && !market.error}
-        info="The NAV growth rate the pool prices in. It is not a USD return: if NAV falls below its previous high, PT holders bear that loss in dollars."
-      />
-      <StatTile
-        label="Pool Liquidity"
-        value={d ? `$${units(d.ptReserve + d.assetReserveUsd).split('.')[0]}` : '—'}
-        sub={d ? `${units(d.ptReserve).split('.')[0]} PT · ${units(d.assetReserve).split('.')[0]} USTRY` : 'USD face + USTRY at NAV'}
-        icon={Droplets}
-        loading={!d && !market.error}
-      />
-      <StatTile
-        label="Maturity"
-        value={days ? `${days}d` : 'Matured'}
-        sub="Trading stops at maturity"
-        icon={CalendarClock}
-      />
-    </div>
-  );
-}
-
-const TRADES: { id: TradeKind; asset: 'PT' | 'YT'; side: 'Buy' | 'Sell'; hint: string }[] = [
-  { id: 'buy_pt', asset: 'PT', side: 'Buy', hint: 'Lock the implied rate' },
-  { id: 'sell_pt', asset: 'PT', side: 'Sell', hint: 'Exit before maturity' },
-  { id: 'buy_yt', asset: 'YT', side: 'Buy', hint: 'Go long NAV growth' },
-  { id: 'sell_yt', asset: 'YT', side: 'Sell', hint: 'Cash out the yield leg' },
-];
-
-export function UstryTradePanel({ model: m, market }: Props & { market: UstryMarketModel }) {
-  const [kind, setKind] = useState<TradeKind>('buy_pt');
-  const [value, setValue] = useState('');
-  const trade = TRADES.find((t) => t.id === kind)!;
-  const d = market.data;
-  const amount = amountOf(value);
-  // Quotes are keyed by everything they depend on (including the last read), so a stale answer
-  // is never shown for a newer input — it simply does not match the current key.
-  const pool = d?.market ?? null;
-  const quoteKey = pool && amount > 0n ? `${pool}:${kind}:${amount}:${d?.readAt}` : null;
-  const [result, setResult] = useState<{ key: string; value: bigint; face: bigint } | null>(null);
-  const quote = result && result.key === quoteKey ? result.value : null;
-  // Buy YT only: the face actually delivered (≥ the amount asked for).
-  const ytFace = result && result.key === quoteKey ? result.face : 0n;
-  const quoting = !!quoteKey && quote === null;
-  const holding = m.data?.holding;
-
-  // Input asset and balance for each direction. Buy YT is exact-output: the user names the YT face.
-  const inputToken = kind === 'buy_pt' ? 'USTRY' : kind === 'sell_pt' ? 'PT' : 'YT';
-  const inputBalance =
-    kind === 'buy_pt' ? d?.walletAsset : kind === 'sell_pt' ? holding?.pt : kind === 'sell_yt' ? holding?.yt : undefined;
-  const outputToken = kind === 'buy_pt' ? 'PT' : 'USTRY';
-
-  useEffect(() => {
-    if (!quoteKey || !pool) return;
-    let live = true;
-    const t = setTimeout(() => {
-      Promise.all([
-        quoteTrade(pool, kind, amount),
-        kind === 'buy_yt' ? quoteBuyYtFace(pool, amount) : Promise.resolve(0n),
-      ])
-        .then(([q, face]) => live && setResult({ key: quoteKey, value: q, face }))
-        .catch(() => live && setResult({ key: quoteKey, value: 0n, face: 0n }));
-    }, 300);
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-  }, [quoteKey, pool, kind, amount]);
-
-  const matured = m.matured;
-  const blocked: string | null = !d
-    ? market.error ?? 'Loading market…'
-    : d.paused
-      ? 'The market is paused for trading.'
-      : matured
-        ? 'This series has matured. Redeem PT on Deposit.'
-        : !d.custodyOk
-          ? 'Trading is frozen: the pool holds less than its reserves (likely an issuer clawback).'
-          : kind === 'buy_yt' && !d.ytEntryOpen
-            ? 'YT cannot be minted right now (NAV stale, below its previous high, or the series is paused or capped). PT trades and YT sales still work.'
-            : null;
-  const overBalance = inputBalance !== undefined && amount > inputBalance;
-  const overCost = kind === 'buy_yt' && !!d && quote !== null && quote > d.walletAsset;
-  const noQuote = amount > 0n && quote === 0n && !quoting;
-
-  async function submit() {
-    if (!m.address || !d) return;
-    const wallet = m.address;
-    const ok = await m.run(`${trade.side} ${trade.asset}`, async () => {
-      const { bound } = await slippageBound(d.market, kind, amount, wallet);
-      return writeTrade(m.activeSeries, wallet, kind, amount, bound);
-    });
-    if (ok) setValue('');
-  }
-
-  return (
-    <Card className="h-full" data-tour="ustry-trade-panel">
-      <CardHeader>
-        <CardTitle>Trade PT &amp; YT</CardTitle>
-        <CardDescription>
-          Paid and received in USTRY. Have USDC? Convert it on the panel beside this one first.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1" role="tablist" aria-label="Trade">
-          {TRADES.map((t) => {
-            const active = kind === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setKind(t.id);
-                  setValue('');
-                }}
-                className={cn(
-                  'rounded-md px-2 py-1.5 text-left transition',
-                  active
-                    ? t.side === 'Buy'
-                      ? 'bg-background text-emerald-500 shadow-sm'
-                      : 'bg-background text-amber-500 shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <span className="block text-xs font-medium">
-                  {t.side} {t.asset}
-                </span>
-                <span className="block text-[10px] opacity-70">{t.hint}</span>
-              </button>
-            );
-          })}
-        </div>
-        <AmountField
-          label={kind === 'buy_yt' ? 'YT to buy (USD face)' : 'You pay'}
-          token={inputToken}
-          value={value}
-          onChange={setValue}
-          balance={inputBalance !== undefined && m.address ? `${units(inputBalance)} ${inputToken}` : undefined}
-          onMax={inputBalance !== undefined && inputBalance > 0n ? () => setValue(units(inputBalance)) : undefined}
-          invalid={overBalance}
-        />
-        <AmountField
-          label={kind === 'buy_yt' ? 'You pay (estimated)' : 'You receive (estimated)'}
-          token={outputToken}
-          value={quote && quote > 0n ? units(quote) : ''}
-          placeholder="—"
-          loading={quoting}
-          invalid={overCost}
-          hint={
-            kind === 'buy_yt'
-              ? `${ytFace > amount ? `You receive ≈ ${units(ytFace)} YT (NAV rose since the last trade). ` : ''}A ${Number(DEFAULT_SLIPPAGE_BPS) / 100}% ceiling is signed; any unused USTRY is refunded in the same transaction.`
-              : `Minimum output is set ${Number(DEFAULT_SLIPPAGE_BPS) / 100}% below the live price at signing.`
-          }
-        />
-        {blocked && amount > 0n && <p className="text-[12px] leading-relaxed text-ember-text">{blocked}</p>}
-        {noQuote && !blocked && (
-          <p className="text-[12px] text-ember-text">The pool cannot fill this size right now. Try a smaller amount.</p>
-        )}
-        <Button
-          className="w-full"
-          disabled={
-            !m.address ||
-            !m.onCorrectNetwork ||
-            m.busy ||
-            !!blocked ||
-            amount <= 0n ||
-            overBalance ||
-            overCost ||
-            !quote
-          }
-          onClick={() => void submit()}
-        >
-          {m.busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {!m.address
-            ? 'Connect wallet'
-            : !m.onCorrectNetwork
-              ? 'Switch your wallet network'
-              : overBalance || overCost
-                ? 'Insufficient balance'
-                : `${trade.side} ${trade.asset}`}
-        </Button>
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          PT pays its face in USTRY at the series&apos; high-water NAV at maturity — not guaranteed
-          dollars. YT earns USTRY only when NAV rises above its previous high. Accrued YT yield is
-          credited on sale; claim it on Yield.
-        </p>
-      </CardContent>
-    </Card>
-  );
-}
 
 export function UstryLiquidity({ model: m, market }: Props & { market: UstryMarketModel }) {
   const d = market.data;

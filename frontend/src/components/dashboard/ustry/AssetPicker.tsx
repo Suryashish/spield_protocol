@@ -1,21 +1,27 @@
-import { ChevronDown, Check, Landmark } from 'lucide-react';
+import { ChevronDown, Check, Landmark, Layers } from 'lucide-react';
 import { Select as SelectPrimitive } from 'radix-ui';
 import { SelectContent } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { units } from '@/lib/ustry';
 import type { FundAsset } from '@/lib/ustry-route';
 
+/** Everything the picker can offer: the funding assets, plus sUSTRY receipts for the PT/YT market. */
+export type PickerAsset = FundAsset | 'sustry';
+export type PickerOption<T extends PickerAsset> = { id: T; name: string; note: string };
+
 /**
- * The token chip of an amount field, turned into the USDC / USTRY choice. It wears the chip's
- * own shape (`token-chip`) plus a chevron, so the field looks as it always did until opened.
- * Only the asset name is the item text, so the closed chip reads "USDC", not the whole row.
+ * The token chip of an amount field, turned into an asset choice (USDC / USTRY by default). It
+ * wears the chip's own shape (`token-chip`) plus a chevron, so the field looks as it always did
+ * until opened. Only the asset name is the item text, so the closed chip reads "USDC", not the
+ * whole row.
  */
-const OPTIONS: { id: FundAsset; name: string; note: string }[] = [
+const OPTIONS: PickerOption<FundAsset>[] = [
   { id: 'usdc', name: 'USDC', note: 'Swapped on the Stellar DEX' },
   { id: 'ustry', name: 'USTRY', note: 'Direct, no swap' },
 ];
 
-function Disc({ asset, size }: { asset: FundAsset; size: 'sm' | 'md' }) {
+function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
+  const icon = size === 'sm' ? 11 : 13;
   return (
     <span
       aria-hidden="true"
@@ -24,37 +30,45 @@ function Disc({ asset, size }: { asset: FundAsset; size: 'sm' | 'md' }) {
         size === 'sm' ? 'size-5' : 'size-7',
         asset === 'usdc'
           ? 'border-usdc/30 bg-usdc/10 text-usdc-text'
-          : 'border-brand/30 bg-brand/10 text-brand-text',
+          : asset === 'sustry'
+            ? 'border-ember/30 bg-ember/10 text-ember-text'
+            : 'border-brand/30 bg-brand/10 text-brand-text',
       )}
     >
       {asset === 'usdc' ? (
         <span className={cn('font-display leading-none font-semibold', size === 'sm' ? 'text-[11px]' : 'text-[13px]')}>
           $
         </span>
+      ) : asset === 'sustry' ? (
+        <Layers size={icon} strokeWidth={2} />
       ) : (
-        <Landmark size={size === 'sm' ? 11 : 13} strokeWidth={2} />
+        <Landmark size={icon} strokeWidth={2} />
       )}
     </span>
   );
 }
 
-export default function AssetPicker({
+export default function AssetPicker<T extends PickerAsset = FundAsset>({
   value,
   onChange,
   label,
   balances,
   disabled,
+  options,
 }: {
-  value: FundAsset;
-  onChange: (asset: FundAsset) => void;
+  value: T;
+  onChange: (asset: T) => void;
   /** Accessible name of the control, e.g. "Pay with". */
   label: string;
   /** Wallet balances shown beside each option; null hides a figure. */
-  balances?: Partial<Record<FundAsset, bigint | null>>;
+  balances?: Partial<Record<T, bigint | null>>;
   disabled?: boolean;
+  /** The choices, in order. Defaults to USDC and USTRY. */
+  options?: PickerOption<T>[];
 }) {
+  const choices = options ?? (OPTIONS as PickerOption<T>[]);
   return (
-    <SelectPrimitive.Root value={value} onValueChange={(next) => onChange(next as FundAsset)} disabled={disabled}>
+    <SelectPrimitive.Root value={value} onValueChange={(next) => onChange(next as T)} disabled={disabled}>
       <SelectPrimitive.Trigger
         aria-label={label}
         className="token-chip cursor-pointer gap-1.5 pr-2.5 pl-2 transition-colors duration-200 outline-none hover:border-line-strong focus-visible:border-brand/55 focus-visible:ring-3 focus-visible:ring-brand/15 disabled:cursor-not-allowed disabled:opacity-60 data-[state=open]:border-brand/50"
@@ -66,7 +80,7 @@ export default function AssetPicker({
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectContent position="popper" align="end" sideOffset={6} className="w-64">
-        {OPTIONS.map((o) => {
+        {choices.map((o) => {
           const balance = balances?.[o.id];
           return (
             <SelectPrimitive.Item
