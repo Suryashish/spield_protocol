@@ -1,0 +1,678 @@
+{
+  "network": "testnet",
+  "mode": "fixture",
+  "startedAt": "2026-11-16T12:38:59.442Z",
+  "contracts": {
+    "asset": "CDUC37EVZZZLN7QHFDTNPB4JQ25GMEM5GH3S3HMTIXZ23DSFOXCDW4CT",
+    "nav": "CCB3XXPUXYGP2TONSSRV2IJ3YJIKNCSOFDA47CAMFW6DNY7OCVL7I7O6",
+    "series": "CCWXGSX5G4MJLHX56UUUGWR63PP4SIDK7RZHCYZDUFJ4WMQ7AOHVPJWM",
+    "market": "CCTF6T6NXTNXMRVVDZ7XARWLQER4MZZ2M7X52IXCVWYA7XX7H5UZENAW",
+    "pt": "CCKN7D2466DSOCBL7D4GGRX4GGVM3GFMDSKL2NSJES5BYYFKZOF3PBC2",
+    "yt": "CA2AK73KYW3RGCJ34AIO6NIILZEGXBMVBT33LIMXMBEUOHF6QBZOATJV",
+    "expiry": 1794838835
+  },
+  "steps": [
+    {
+      "step": "fund admin",
+      "at": "2026-11-16T12:39:07.163Z",
+      "account": "GDBVZQ3G6UAJDRRDRMGL6DFYSOLYTMJNDOZBP6TWU4NAYM3WAAHB5STA"
+    },
+    {
+      "step": "fund publisher",
+      "at": "2026-11-16T12:39:11.885Z",
+      "account": "GALRCYN7X6ICBLZTOFSOBUXR2VRNZK7P3HKAGHXA5QPRIGYQG3PFHPWN"
+    },
+    {
+      "step": "fund issuer",
+      "at": "2026-11-16T12:39:16.848Z",
+      "account": "GAYXCVA5E57H3HBHUDN2MOO4JTDMPSGNBY4GWGETON35T46I53RKZLPZ"
+    },
+    {
+      "step": "fund lp1",
+      "at": "2026-11-16T12:39:21.965Z",
+      "account": "GBJZS3AKMCVDOJP3XBII33MJISE452ZXCX6LWUSC76RG46J4JTND5IFE"
+    },
+    {
+      "step": "fund lp2",
+      "at": "2026-11-16T12:39:27.457Z",
+      "account": "GDTUE5JTQYW6QSRWPL5BZBAK6UP3FX2N2VCOWDGEJINJEDEOIISWITQ6"
+    },
+    {
+      "step": "fund trader",
+      "at": "2026-11-16T12:39:31.895Z",
+      "account": "GCEUG7Y7WNXHRZQEVBYE3BYXWIK7RVRRCXVVSJI5RJGLS3NVK6WFSYWW"
+    },
+    {
+      "step": "trustline TUSTRY",
+      "at": "2026-11-16T12:39:41.821Z",
+      "account": "GDBVZQ3G6UAJDRRDRMGL6DFYSOLYTMJNDOZBP6TWU4NAYM3WAAHB5STA",
+      "hash": "f8fd145df25725f11eabb485246a2bbf197f9025ce4cbee7c549d51e133f42a5"
+    },
+    {
+      "step": "trustline TUSTRY",
+      "at": "2026-11-16T12:39:46.219Z",
+      "account": "GBJZS3AKMCVDOJP3XBII33MJISE452ZXCX6LWUSC76RG46J4JTND5IFE",
+      "hash": "fb695ac2550ee3448d11c9d80702063bf306b1b790c4563b013fda40953f59e5"
+    },
+    {
+      "step": "trustline TUSTRY",
+      "at": "2026-11-16T12:39:51.221Z",
+      "account": "GDTUE5JTQYW6QSRWPL5BZBAK6UP3FX2N2VCOWDGEJINJEDEOIISWITQ6",
+      "hash": "af7571698c01f33ea26488f9444c963df6de0c8ef29c071e4e727bc486a41bb2"
+    },
+    {
+      "step": "trustline TUSTRY",
+      "at": "2026-11-16T12:39:56.822Z",
+      "account": "GCEUG7Y7WNXHRZQEVBYE3BYXWIK7RVRRCXVVSJI5RJGLS3NVK6WFSYWW",
+      "hash": "910ac367d43af87b5a8b7b62eeb461988e4bbab13938ce16d78db6d5539523da"
+    },
+    {
+      "step": "test asset TUSTRY issued with clawback, SAC deployed",
+      "at": "2026-11-16T12:40:07.756Z",
+      "asset": "CDUC37EVZZZLN7QHFDTNPB4JQ25GMEM5GH3S3HMTIXZ23DSFOXCDW4CT"
+    },
+    {
+      "step": "bind claim tokens",
+      "at": "2026-11-16T12:41:16.839Z",
+      "hash": "d151b80fc5509c86be7b47101bab0b8ce181648a826fe7f8042f0d519e320304",
+      "value": null
+    },
+    {
+      "step": "initialize market",
+      "at": "2026-11-16T12:41:28.053Z",
+      "hash": "a2847c154e46ecf88ff4b957ac95551a9e5553be0485d09a24e9df653c7bc5ef",
+      "value": null
+    },
+    {
+      "step": "fixture deployed",
+      "at": "2026-11-16T12:41:28.054Z",
+      "nav": "CCB3XXPUXYGP2TONSSRV2IJ3YJIKNCSOFDA47CAMFW6DNY7OCVL7I7O6",
+      "series": "CCWXGSX5G4MJLHX56UUUGWR63PP4SIDK7RZHCYZDUFJ4WMQ7AOHVPJWM",
+      "market": "CCTF6T6NXTNXMRVVDZ7XARWLQER4MZZ2M7X52IXCVWYA7XX7H5UZENAW",
+      "expiry": 1794838835
+    },
+    {
+      "step": "[B lp1] split 1000 USTRY into PT+YT",
+      "at": "2026-11-16T12:41:31.802Z",
+      "hash": "971d6ceca37ab8fba7deaecef2b71a96233f1c8d621fc3bda372a0234190657c",
+      "value": "10799999999"
+    },
+    {
+      "step": "[B lp1] add liquidity",
+      "at": "2026-11-16T12:41:36.266Z",
+      "hash": "98f9db272f7314bc0111b875b518d405e2c2624b26126f7b9d0b367762cf79c0",
+      "value": "10392303844"
+    },
+    {
+      "step": "[B lp2] split 1000 USTRY into PT+YT",
+      "at": "2026-11-16T12:41:41.895Z",
+      "hash": "ebd111d50d479a481b33ce0e27e38f747dcdcfe3a5e0141bb98c573a3d635c31",
+      "value": "10799999999"
+    },
+    {
+      "step": "[B lp2] add liquidity",
+      "at": "2026-11-16T12:41:47.103Z",
+      "hash": "9f501f9d9249a7bc71695d7b6185dd6a6d32f22093862069c1da0d61a657b892",
+      "value": "10392304844"
+    },
+    {
+      "step": "[B] buy PT with 20 USTRY",
+      "at": "2026-11-16T12:41:56.822Z",
+      "hash": "c9f7cf489784995a9997a09232b4067417550391c7e4172dd1e519549e25a248",
+      "value": "216001347"
+    },
+    {
+      "step": "[B] sell PT",
+      "at": "2026-11-16T12:42:11.753Z",
+      "hash": "a17deddb2281cabd0271ce3f3ce7fc89414b749f540050be2373dcc6a8309332",
+      "value": "199999915"
+    },
+    {
+      "step": "[B] buy 30 face of YT",
+      "at": "2026-11-16T12:42:27.803Z",
+      "hash": "8902d178c8556c4345926fe74d9723a5d4b146df81233da13468f5a8f47c8f88",
+      "value": "1848"
+    },
+    {
+      "step": "[B] claim YT yield",
+      "at": "2026-11-16T12:42:37.509Z",
+      "hash": "8f4328f2f780dcc5e6e88c1647b6d06fded40c94ac6fb8e75537ccd6a917a4c5",
+      "value": "0"
+    },
+    {
+      "step": "[B] sell all YT",
+      "at": "2026-11-16T12:42:46.541Z",
+      "hash": "335283f5a17e3fe274b49cc99e6f8559d2e3492d0a7d72024dc27a38d0014f7d",
+      "value": "1717"
+    },
+    {
+      "step": "[B] buy YT to hold",
+      "at": "2026-11-16T12:42:57.022Z",
+      "hash": "698493f24087268d73949652ec263d5270bf2097814c1ec32f796f64e59a9e61",
+      "value": "1224"
+    },
+    {
+      "step": "[B] publish NAV −0.5% (drawdown)",
+      "at": "2026-11-16T12:43:07.180Z",
+      "hash": "35211e4acfc74b06f4c87ebf6522639601041b4fd1ca6126432b9721bbaf1711",
+      "value": null
+    },
+    {
+      "step": "[B] PT buy works in a drawdown",
+      "at": "2026-11-16T12:43:12.590Z",
+      "hash": "ad82cefb0a3a9950172cba1ffea18f604160b86c81099dd2c927d865cb70db5b",
+      "value": "54000331"
+    },
+    {
+      "step": "[B] YT sale works in a drawdown",
+      "at": "2026-11-16T12:43:16.359Z",
+      "hash": "47198914aa7be46a2131c0f4857933c80c856901a19699a75401b7f60c4449b0",
+      "value": "570"
+    },
+    {
+      "step": "[B] publish NAV recovery (+0.1% over the old high)",
+      "at": "2026-11-16T12:44:07.987Z",
+      "hash": "739b81e2c8f6286530ec77d7ca08bdd6077c83fce3fc3e8e6bdab3e52fc8465a",
+      "value": null
+    },
+    {
+      "step": "[B] YT buy works again after recovery",
+      "at": "2026-11-16T12:44:17.175Z",
+      "hash": "767aaff4f0fa39605b976e7a2eff0d5590244d6039f4b1b54d4ad7f8d73321dd",
+      "value": "303"
+    },
+    {
+      "step": "[B] series admin pauses new exposure",
+      "at": "2026-11-16T12:44:27.284Z",
+      "hash": "a016fef1d62dc2a546fcd355e48932200c06cb8d5729f3ae3a85243432a841b6",
+      "value": null
+    },
+    {
+      "step": "[B] PT sale works while the series is paused",
+      "at": "2026-11-16T12:44:31.922Z",
+      "hash": "aab9d8ca62de3ebd7743d75828951229618ce05459c58164e8b17c0325136ed5",
+      "value": "49999920"
+    },
+    {
+      "step": "[B] series unpaused",
+      "at": "2026-11-16T12:44:37.557Z",
+      "hash": "a55c9722f2a7e3337b82c8d6f2dfaf00c59d75c393b789d871779d0a82ef5d25",
+      "value": null
+    },
+    {
+      "step": "[B] series cap set to current exposure",
+      "at": "2026-11-16T12:44:42.114Z",
+      "hash": "d3348dbb33863aeca3b774259813569e5a496f82f993eb4e37efe51df9ef3636",
+      "value": null
+    },
+    {
+      "step": "[B] series cap restored",
+      "at": "2026-11-16T12:44:46.708Z",
+      "hash": "8c5f6595a27f9372d019e98440fc716c5334e3dd462f03e1382a49c648b3b6a9",
+      "value": null
+    },
+    {
+      "step": "[B] issuer claws 1 stroop back from the series",
+      "at": "2026-11-16T12:44:52.287Z",
+      "hash": "f662acda9d8e4865c4a8977a196eb6e788a83581c99acf482a1a6a6fc83cfe15",
+      "value": null
+    },
+    {
+      "step": "[B] PT buy works during a series clawback",
+      "at": "2026-11-16T12:45:01.566Z",
+      "hash": "73473cd771a1a288d84e420373ab961d12394387f432b3339fc5d708c9cd075c",
+      "value": "21600157"
+    },
+    {
+      "step": "[B] issuer restores the series shortfall",
+      "at": "2026-11-16T12:45:07.194Z",
+      "hash": "5b2183e379a4a59cdf8ded3b64b05369de16ea7315a3104e31fd6cc536c42901",
+      "value": null
+    },
+    {
+      "step": "[B] PT sale after restoration",
+      "at": "2026-11-16T12:45:12.954Z",
+      "hash": "35508842a08efcec31f3eb17ade4f625abb42ebfa902411fc1c8fa03cc95d980",
+      "value": "19999992"
+    },
+    {
+      "step": "[B] issuer claws 10% of the pool USTRY back",
+      "at": "2026-11-16T12:45:22.044Z",
+      "hash": "1e487ad421c1c435cb60c1b093e8b6d653de8ff55e4ae16bfb2f7541ffe653b4",
+      "value": null
+    },
+    {
+      "step": "[B] lp1 exits half during the shortfall",
+      "at": "2026-11-16T12:45:32.645Z",
+      "hash": "8ece0236f4eacc1d096d981f2aa70c6baa0945af4a34bc63b01bba08cbe2783b",
+      "value": "5437499491,4468749842"
+    },
+    {
+      "step": "[B] lp2 exits half after lp1",
+      "at": "2026-11-16T12:45:36.510Z",
+      "hash": "ff2c2de88346dda40f20799180d46114db79cbbe3c57eb04a5be2cd7dcb98c90",
+      "value": "5437500015,4468750272"
+    },
+    {
+      "step": "[B] issuer restores the pool shortfall",
+      "at": "2026-11-16T12:45:41.715Z",
+      "hash": "40ca349e629015e055c216010569e7063bdf8533882e07935ca97e502ad89988",
+      "value": null
+    },
+    {
+      "step": "[B] trading resumes after restoration",
+      "at": "2026-11-16T12:45:46.286Z",
+      "hash": "7f695872710c336f8c46e4d21a2a005c3bc99d10c81a099a476237d76146d1f4",
+      "value": "10800078"
+    },
+    {
+      "step": "[B] PT buy works on stale NAV",
+      "at": "2026-11-16T13:44:42.736Z",
+      "hash": "117bc0521b9dff4a0e00f6973b0db762867dbad98d0d5136a470cd0fa3cb7a90",
+      "value": "21600074"
+    },
+    {
+      "step": "[B] PT sale works on stale NAV",
+      "at": "2026-11-16T13:44:46.715Z",
+      "hash": "4f0ab1e66c50d26c913e03ec000a2638a158a597cb5811f3ceec5a20881611af",
+      "value": "19999994"
+    },
+    {
+      "step": "[B] YT sale works on stale NAV",
+      "at": "2026-11-16T13:44:52.565Z",
+      "hash": "4f1abe93afcb98a09b509aa1689f4f4b1c03be7dc44757666817cfabad68d9f4",
+      "value": "20"
+    },
+    {
+      "step": "[B] publish a post-expiry NAV sample (the boundary)",
+      "at": "2026-11-16T14:21:27.236Z",
+      "hash": "5b05d5c2f5a0cbfb96978a43d858ea7f50b7cb4370ce2d5687765efc94167c3e",
+      "value": null
+    },
+    {
+      "step": "[B] anyone finalizes the series",
+      "at": "2026-11-16T14:21:32.685Z",
+      "hash": "4073df05f7fabffcb8a874a323544d18ce290cbc9f29c2ee5c242f15a8b37c1d",
+      "value": "[object Object]"
+    },
+    {
+      "step": "[B] lp1 exits the rest after expiry",
+      "at": "2026-11-16T14:21:37.138Z",
+      "hash": "2d60cc7bc7fdf3a419c70e562ba5fa885a11fc1009bcfc2eb6bf54664e95cf18",
+      "value": "5427099454,4974907217"
+    },
+    {
+      "step": "[B] lp2 exits the rest after expiry",
+      "at": "2026-11-16T14:21:42.732Z",
+      "hash": "6590da19efac62f7c43595a17f105c4395b4a92be461d4b9661daf7e7f6d5855",
+      "value": "5427099977,4974907697"
+    },
+    {
+      "step": "[B] lp1 redeems all PT after finalization",
+      "at": "2026-11-16T14:21:47.168Z",
+      "hash": "028f5f77f4ab3c82067ad9811fde4e91ae28ec963010a416eb5990978a0e38ff",
+      "value": "10059801449"
+    },
+    {
+      "step": "[B] lp1 claims remaining YT yield",
+      "at": "2026-11-16T14:21:51.674Z",
+      "hash": "9ea376100d1e3005bb3105f0e6e434b71b0776aeb4d5860d87c2e5f4d28b294b",
+      "value": "12314"
+    },
+    {
+      "step": "[B] lp2 redeems all PT after finalization",
+      "at": "2026-11-16T14:21:56.298Z",
+      "hash": "740291e737ff77b915ea7e5996731530a39de64673bb8ec571b7e4645e8b21be",
+      "value": "10059802418"
+    },
+    {
+      "step": "[B] lp2 claims remaining YT yield",
+      "at": "2026-11-16T14:22:02.630Z",
+      "hash": "cb7c71105c6d455d589ea9cdc873d91be50db6897b08536f4c879125eb427f77",
+      "value": "12314"
+    },
+    {
+      "step": "[B] trader redeems all PT after finalization",
+      "at": "2026-11-16T14:22:12.488Z",
+      "hash": "45738c55ab7cf5f1707055306dd1d3900e1444b6e51c67f0d7e87f961ab8904e",
+      "value": "10000059"
+    },
+    {
+      "step": "[B] trader claims remaining YT yield",
+      "at": "2026-11-16T14:22:16.871Z",
+      "hash": "cdc16302fbc48549de037c27fda7e4fe9f134bd225e096ad60ac24d9ba1b2d4b",
+      "value": "114"
+    }
+  ],
+  "checks": [
+    {
+      "name": "[B lp1] LP shares minted",
+      "ok": true,
+      "detail": "10392303844"
+    },
+    {
+      "name": "[B lp2] LP shares minted",
+      "ok": true,
+      "detail": "10392304844"
+    },
+    {
+      "name": "[B after seed] pool backed: PT 21599999998 ≥ 21599999998, asset 20000000000 ≥ 20000000000",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after seed] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after seed] series solvent: 20000000000 ≥ 20000000000",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] buy-PT quote is positive",
+      "ok": true,
+      "detail": "216001349"
+    },
+    {
+      "name": "[B] buy PT delivered ≥ 99.5% of quote",
+      "ok": true,
+      "detail": "216001347 vs quote 216001349"
+    },
+    {
+      "name": "[B] buy PT: wallet PT == amount returned",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] buy PT: paid exactly 20 USTRY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after buy PT] pool backed: PT 21383998651 ≥ 21383998651, asset 20199999993 ≥ 20199999993",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after buy PT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after buy PT] series solvent: 20000000000 ≥ 20000000000",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] sell PT credited the returned USTRY",
+      "ok": true,
+      "detail": "199999915"
+    },
+    {
+      "name": "[B] PT round trip lost a little (fee), never gained",
+      "ok": true,
+      "detail": "85 stroops"
+    },
+    {
+      "name": "[B after sell PT] pool backed: PT 21599999998 ≥ 21599999998, asset 20000000071 ≥ 20000000071",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after sell PT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after sell PT] series solvent: 20000000000 ≥ 20000000000",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] buy-YT quote and face are sane",
+      "ok": true,
+      "detail": "cost 1851, face 300000000"
+    },
+    {
+      "name": "[B] buy YT: received ≥ requested face",
+      "ok": true,
+      "detail": "300000000 ≥ 300000000"
+    },
+    {
+      "name": "[B] buy YT: paid ≤ signed ceiling, rest refunded",
+      "ok": true,
+      "detail": "paid 1848, ceiling 1861"
+    },
+    {
+      "name": "[B after buy YT] pool backed: PT 21899999998 ≥ 21899999998, asset 19722224131 ≥ 19722224131",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after buy YT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after buy YT] series solvent: 20277777778 ≥ 20277777778",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] sell YT credited the returned USTRY",
+      "ok": true,
+      "detail": "1717"
+    },
+    {
+      "name": "[B] sell YT emptied the trader's YT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] YT round trip lost a little (fee + impact), never gained",
+      "ok": true,
+      "detail": "131 stroops"
+    },
+    {
+      "name": "[B after sell YT] pool backed: PT 21599999998 ≥ 21599999998, asset 20000000181 ≥ 20000000181",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after sell YT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after sell YT] series solvent: 20000000001 ≥ 20000000001",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] yt_entry_open is false in a drawdown",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] drawdown refuses YT buys (#122 NavDrawdown)",
+      "ok": true,
+      "detail": "got 122, expected #122"
+    },
+    {
+      "name": "[B] yt_entry_open again after recovery",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after drawdown cycle] pool backed: PT 21695999729 ≥ 21695999729, asset 19911112234 ≥ 19911112234",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after drawdown cycle] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after drawdown cycle] series solvent: 20138888892 ≥ 20138888892",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] series pause refuses YT buys (#123 SeriesPaused)",
+      "ok": true,
+      "detail": "got 123, expected #123"
+    },
+    {
+      "name": "[B] full series cap refuses YT buys (#124 SeriesCapReached)",
+      "ok": true,
+      "detail": "got 124, expected #124"
+    },
+    {
+      "name": "[B] series clawback freezes YT buys (#125 SeriesCustodyFrozen)",
+      "ok": true,
+      "detail": "got 125, expected #125"
+    },
+    {
+      "name": "[B] series clawback freezes YT sales (#125)",
+      "ok": true,
+      "detail": "got 125, expected #125"
+    },
+    {
+      "name": "[B after series clawback] pool backed: PT 21750000060 ≥ 21750000060, asset 19861112321 ≥ 19861112321",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after series clawback] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after series clawback] series solvent: 20138888892 ≥ 20138888892",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] custody_ok reports the shortfall",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] pool clawback freezes trading (#126 PoolCustodyShortfall)",
+      "ok": true,
+      "detail": "got 126, expected #126"
+    },
+    {
+      "name": "[B] both LPs got the same USTRY per share (no race to exit)",
+      "ok": true,
+      "detail": "0.8600113909448547 vs 0.8600113909437586"
+    },
+    {
+      "name": "[B] custody_ok after restoration",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after pool clawback] pool backed: PT 10864200476 ≥ 10864200476, asset 9940556639 ≥ 9940556639",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after pool clawback] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after pool clawback] series solvent: 20138888892 ≥ 20138888892",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after seed] pool backed: PT 10864200476 ≥ 10864200476, asset 9940556639 ≥ 9940556639",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B after seed] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B after seed] series solvent: 20138888892 ≥ 20138888892",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] yt_entry_open is false on stale NAV",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] stale NAV refuses YT buys (#121 NavStale)",
+      "ok": true,
+      "detail": "got 121, expected #121"
+    },
+    {
+      "name": "[B on stale NAV] pool backed: PT 10854200476 ≥ 10854200476, asset 9949815872 ≥ 9949815872",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B on stale NAV] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[B on stale NAV] series solvent: 20129629645 ≥ 20129629645",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] trading refused at expiry (#101 SeriesExpired)",
+      "ok": true,
+      "detail": "got 101, expected #101"
+    },
+    {
+      "name": "[B] yt_entry_open is false at expiry",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] series finalized",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "[B] lp1 PT fully redeemed for USTRY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] lp2 PT fully redeemed for USTRY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] trader PT fully redeemed for USTRY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[B] series still solvent at the end",
+      "ok": true,
+      "detail": "977 ≥ 977"
+    },
+    {
+      "name": "[B] pool emptied to the locked minimum only",
+      "ok": true,
+      "detail": "PT 1045, asset 958"
+    }
+  ],
+  "resumedAt": [
+    "2026-11-16T13:24:10.759Z"
+  ],
+  "finishedAt": "2026-11-16T14:22:18.766Z"
+}

@@ -173,9 +173,22 @@ Markets and the pool on Liquidity for that series. Series without a market keep 
 Seeding is a separate, funded step: split USTRY on the series for PT, then
 `add_liquidity(PT, USTRY)`. Any ratio opens at the configured rate.
 
+## On chain (Stellar testnet, 16 November 2026)
+
+- **USTRY Series 2 market** `CC6LKM5HTP6DNRWXUY33WBD7VM6OHJXD3GIHPQWEWB525X6EWADFXWPA`, deployed by
+  `deploy_ustry_market.mjs` and seeded for the app. `live_ustry_market.mjs series-2`: 48 checks,
+  0 failed ([evidence](live-ustry-market-series-2.json)). Its admin and treasury are a throwaway
+  test key; hand admin over with `propose_admin` / `accept_admin` before relying on it.
+- **Controlled fixture** (own NAV oracle, series and market on a clawback-enabled test asset):
+  `live_ustry_market.mjs fixture`: 65 checks, 0 failed ([evidence](live-ustry-market-fixture.json)).
+  It drove on chain every refusal in the table above (#101, #121–#126), equal-haircut LP exits
+  after a pool clawback, restoration, and maturity through finalization and PT redemption.
+- **The app**: `frontend/scripts/test-ustry-market-ui-live.mjs` drives the real Markets and SR
+  Wrapper pages with real signatures through every USTRY / USDC / sUSTRY route: 44 checks, 0 failed.
+
 ## Not done
 
-1. **Not deployed or exercised on chain.** No testnet transaction has run against this contract.
+1. **Testnet only.** Nothing is deployed on mainnet.
 2. **Not audited.** New contract, new clawback policy, and a new cross-contract auth path
    (`authorize_asset_pull` into the series' `deposit_split`).
 3. **Add-liquidity auth drift.** As with `srmarket`, `add_liquidity` pulls amounts derived from

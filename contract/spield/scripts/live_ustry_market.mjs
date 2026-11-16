@@ -40,7 +40,12 @@ const journalFile = path.join(journalDir, `live-ustry-market-${mode}.json`);
 const j = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : { keys: {}, done: {} };
 const save = () => fs.writeFileSync(journalFile, json(j), { mode: 0o600 });
 const evidenceFile = path.join(root, `research/ustry/live-ustry-market-${mode}.json`);
-const evidence = { network: 'testnet', mode, startedAt: new Date().toISOString(), contracts: {}, steps: [], checks: [] };
+// A resumed run appends to the evidence of the run it resumes, so no passed check is lost.
+const resuming = Object.keys(j.done ?? {}).length > 0 && fs.existsSync(evidenceFile);
+const evidence = resuming
+  ? { ...JSON.parse(fs.readFileSync(evidenceFile, 'utf8')), error: undefined }
+  : { network: 'testnet', mode, startedAt: new Date().toISOString(), contracts: {}, steps: [], checks: [] };
+if (resuming) (evidence.resumedAt ??= []).push(new Date().toISOString());
 const writeEvidence = () => fs.writeFileSync(evidenceFile, json(evidence) + '\n');
 function log(step, data = {}) {
   evidence.steps.push({ step, at: new Date().toISOString(), ...data });
@@ -408,35 +413,67 @@ async function partB() {
     save();
   }
 
+  // Each stage below is journalled when it passes, so a run interrupted by a network error resumes
+  // at the stage it was in instead of repeating (and re-timing) the ones already proven.
+  const stage = (name) => !j.done[name];
+  const passed = (name) => {
+    j.done[name] = true;
+    save();
+  };
+  // Ledger time, retried through transient network errors during the long waits.
+  const ledgerNow = async () => {
+    for (let i = 0; ; i++) {
+      try {
+        return await c.ledgerTime();
+      } catch (e) {
+        if (i >= 20) throw e;
+        await sleep(15_000);
+      }
+    }
+  };
+
   // The trader keeps some YT and PT for the failure-mode checks below.
-  const qYt = await v(M, 'quote_buy_yt', [i128(20n * UNIT)]);
-  await call(trader, M, 'buy_yt_exact_out', [address(tp), i128(20n * UNIT), i128(qYt + qYt / 50n + 1n), u32(0)], '[B] buy YT to hold');
-  const ytHeld = await bal(s.yt, tp);
+  if (stage('holdYt')) {
+    const qYt = await v(M, 'quote_buy_yt', [i128(20n * UNIT)]);
+    await call(trader, M, 'buy_yt_exact_out', [address(tp), i128(20n * UNIT), i128(qYt + qYt / 50n + 1n), u32(0)], '[B] buy YT to hold');
+    j.ytHeld = String(await bal(s.yt, tp));
+    passed('holdYt');
+  }
+  const ytHeld = BigInt(j.ytHeld ?? (await bal(s.yt, tp)));
   const buyYtArgs = (max) => [address(tp), i128(5n * UNIT), i128(max), u32(0)];
   const big = 100n * UNIT;
+  let pt1 = 0n;
 
   // ---- NAV drawdown: YT buys refused (#122); PT trades and YT sales still work.
+  if (stage('drawdown')) {
   await publish((P0 * 995n) / 1000n, '[B] publish NAV −0.5% (drawdown)');
   check('[B] yt_entry_open is false in a drawdown', (await v(M, 'yt_entry_open')) === false);
   await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 122, '[B] drawdown refuses YT buys (#122 NavDrawdown)');
-  const pt1 = BigInt(await call(trader, M, 'swap_exact_asset_for_pt', [address(tp), i128(5n * UNIT), i128(0), u32(0)], '[B] PT buy works in a drawdown'));
+  pt1 = BigInt(await call(trader, M, 'swap_exact_asset_for_pt', [address(tp), i128(5n * UNIT), i128(0), u32(0)], '[B] PT buy works in a drawdown'));
   await call(trader, M, 'sell_yt_exact_in', [address(tp), i128(ytHeld / 2n), i128(0), u32(0)], '[B] YT sale works in a drawdown');
   await publish((P0 * 1001n) / 1000n, '[B] publish NAV recovery (+0.1% over the old high)');
   check('[B] yt_entry_open again after recovery', (await v(M, 'yt_entry_open')) === true);
   await call(trader, M, 'buy_yt_exact_out', buyYtArgs((await v(M, 'quote_buy_yt', [i128(5n * UNIT)])) * 2n), '[B] YT buy works again after recovery');
   await mc.invariants('B after drawdown cycle');
+  passed('drawdown');
+  }
 
   // ---- Series pause and cap: specific errors, everything else open.
+  if (stage('seriesPauseCap')) {
   await call(admin, s.series, 'set_paused', [nativeToScVal(true)], '[B] series admin pauses new exposure');
   await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 123, '[B] series pause refuses YT buys (#123 SeriesPaused)');
-  await call(trader, M, 'swap_exact_pt_for_asset', [address(tp), i128(pt1), i128(0), u32(0)], '[B] PT sale works while the series is paused');
+  const ptToSell = pt1 > 0n ? pt1 : (await bal(s.pt, tp)) / 2n;
+  await call(trader, M, 'swap_exact_pt_for_asset', [address(tp), i128(ptToSell), i128(0), u32(0)], '[B] PT sale works while the series is paused');
   await call(admin, s.series, 'set_paused', [nativeToScVal(false)], '[B] series unpaused');
   const st = await v(s.series, 'state');
   await call(admin, s.series, 'set_cap', [i128(st.receipts + st.backing + 1n)], '[B] series cap set to current exposure');
   await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 124, '[B] full series cap refuses YT buys (#124 SeriesCapReached)');
   await call(admin, s.series, 'set_cap', [i128(1_000_000n * UNIT)], '[B] series cap restored');
+  passed('seriesPauseCap');
+  }
 
   // ---- Clawback from the series: YT trades freeze (#125), PT swaps continue, restore reopens.
+  if (stage('seriesClawback')) {
   await call(issuer, assetC, 'clawback', [address(s.series), i128(1n)], '[B] issuer claws 1 stroop back from the series');
   await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 125, '[B] series clawback freezes YT buys (#125 SeriesCustodyFrozen)');
   await expectRefusal(trader, M, 'sell_yt_exact_in', [address(tp), i128(UNIT), i128(0), u32(0)], 125, '[B] series clawback freezes YT sales (#125)');
@@ -444,8 +481,11 @@ async function partB() {
   await call(issuer, assetC, 'mint', [address(s.series), i128(1n)], '[B] issuer restores the series shortfall');
   await call(trader, M, 'swap_exact_pt_for_asset', [address(tp), i128(pt2), i128(0), u32(0)], '[B] PT sale after restoration');
   await mc.invariants('B after series clawback');
+  passed('seriesClawback');
+  }
 
   // ---- Clawback from the pool: trading fails closed (#126); both LPs exit at the same haircut.
+  if (stage('poolClawback')) {
   const [, asRes] = await v(M, 'reserves');
   const lost = asRes / 10n;
   await call(issuer, assetC, 'clawback', [address(M), i128(lost)], '[B] issuer claws 10% of the pool USTRY back');
@@ -464,11 +504,14 @@ async function partB() {
   check('[B] custody_ok after restoration', (await v(M, 'custody_ok')) === true);
   await call(trader, M, 'swap_exact_asset_for_pt', [address(tp), i128(UNIT), i128(0), u32(0)], '[B] trading resumes after restoration');
   await mc.invariants('B after pool clawback');
+  passed('poolClawback');
+  }
 
   // ---- Stale NAV: wait past max_age (1h) with no publication.
+  if (stage('stale')) {
   const staleAt = lastPublish + 3600 + 30;
   if (staleAt > j.expiry - 300) throw new Error('fixture too short to observe staleness before expiry');
-  for (let now = await c.ledgerTime(); now < staleAt; now = await c.ledgerTime()) {
+  for (let now = await ledgerNow(); now < staleAt; now = await ledgerNow()) {
     console.log(`… waiting ${Math.ceil((staleAt - now) / 60)} min for the NAV to go stale`);
     await sleep(Math.min(300, staleAt - now + 5) * 1000);
   }
@@ -478,9 +521,11 @@ async function partB() {
   await call(trader, M, 'swap_exact_pt_for_asset', [address(tp), i128(pt3), i128(0), u32(0)], '[B] PT sale works on stale NAV');
   await call(trader, M, 'sell_yt_exact_in', [address(tp), i128(UNIT), i128(0), u32(0)], '[B] YT sale works on stale NAV');
   await mc.invariants('B on stale NAV');
+  passed('stale');
+  }
 
   // ---- Maturity: trading stops, the series finalizes, LPs exit and redeem.
-  for (let now = await c.ledgerTime(); now < j.expiry + 30; now = await c.ledgerTime()) {
+  for (let now = await ledgerNow(); now < j.expiry + 30; now = await ledgerNow()) {
     console.log(`… waiting ${Math.ceil((j.expiry + 30 - now) / 60)} min for expiry`);
     await sleep(Math.min(300, j.expiry + 35 - now) * 1000);
   }
