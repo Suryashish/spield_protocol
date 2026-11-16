@@ -645,8 +645,8 @@ export function UstryPositions({ model: m, receipt = false }: Props & { receipt?
             title="No open positions"
             body={
               receipt
-                ? 'Wrap USDC to receive your first sUSTRY receipt.'
-                : 'Deposit USDC to mint your first PT + YT position.'
+                ? 'Wrap USDC or USTRY to receive your first sUSTRY receipt.'
+                : 'Deposit USDC or USTRY to mint your first PT + YT position.'
             }
           />
         ) : (

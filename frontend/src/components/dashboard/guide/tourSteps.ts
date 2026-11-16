@@ -128,7 +128,7 @@ const USTRY_TOUR_STEPS: StepContent[] = [
     targetSelector: '[data-tour="deposit-panel"]',
     sectionName: 'Deposit',
     title: 'Split or Combine',
-    text: 'Deposit supported USDC through USTRY to receive PT and YT. Before maturity, combine matching PT and YT to exit; after settlement, redeem PT alone. Review the quote and minimum output before signing.',
+    text: 'Pay with USDC or USTRY to receive PT and YT. USTRY goes in directly; USDC is swapped for USTRY on the Stellar DEX first, and the route strip shows each step. Before maturity, combine matching PT and YT to exit; after settlement, redeem PT alone.',
     tag: 'PT + YT',
   },
   {
@@ -155,7 +155,7 @@ const USTRY_TOUR_STEPS: StepContent[] = [
     targetSelector: '[data-tour="srwrap-panel"]',
     sectionName: 'SR Wrapper',
     title: 'Hold USTRY Receipts',
-    text: 'Wrap supported USDC into sUSTRY receipts without splitting into PT and YT, or unwrap receipts back to USDC. Review the conversion quote before confirming.',
+    text: 'Wrap USDC or USTRY into sUSTRY receipts without splitting into PT and YT, or unwrap receipts back into either. USTRY needs no swap and one signature.',
     tag: 'sUSTRY',
   },
   {

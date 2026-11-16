@@ -36,9 +36,9 @@ import {
 
 const SUBTITLES: Record<string, string> = {
   overview: 'Your portfolio at a glance — wallet USDC, principal, yield and USTRY backing.',
-  deposit: 'Deposit USDC for PT and YT, or combine your position to receive USDC.',
+  deposit: 'Deposit USDC or USTRY for PT and YT, or combine your position back into either.',
   v2: 'What your YT has earned — claimable straight to USTRY without giving up the position.',
-  srwrap: 'Wrap USDC into sUSTRY receipts, or unwrap sUSTRY back to USDC.',
+  srwrap: 'Wrap USDC or USTRY into sUSTRY receipts, or unwrap back into either.',
   markets: 'Convert USDC and USTRY using executable exchange quotes with a minimum output.',
   liquidity: 'Pool and liquidity-position availability for the selected USTRY series.',
   solvency: 'Live USTRY backing against token obligations — and what can interrupt an exit.',
@@ -52,8 +52,8 @@ function explainer(section: string, title: string): ExplainerConfig {
     steps: [
       {
         icon: Coins,
-        title: '1 · Acquire or deposit USTRY',
-        body: 'Pay with supported test USDC on Deposit to receive PT and YT, or use SR Wrapper to receive sUSTRY. The app converts through USTRY for either path.',
+        title: '1 · Pay with USDC or USTRY',
+        body: 'Pay with USTRY to deposit directly in one signature, or with USDC, which the app first swaps for USTRY on the Stellar DEX. Deposit mints PT and YT; SR Wrapper gives sUSTRY.',
       },
       {
         icon: Layers,
@@ -63,7 +63,7 @@ function explainer(section: string, title: string): ExplainerConfig {
       {
         icon: TrendingUp,
         title: '3 · Claim or exit',
-        body: 'Claim earned yield in USTRY. Before maturity, combine matching PT and YT; after settlement, redeem PT alone. Deposit and Combine converts the USTRY payout to USDC.',
+        body: 'Claim earned yield in USTRY. Before maturity, combine matching PT and YT; after settlement, redeem PT alone. Exits pay USTRY directly, or sell it for USDC on the way out.',
       },
     ],
     callout: {

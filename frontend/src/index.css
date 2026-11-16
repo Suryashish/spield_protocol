@@ -750,8 +750,37 @@ input[type="number"] {
 }
 .animate-float { animation: float-y 6s ease-in-out infinite; }
 
+/* ---- USTRY fund route: a packet travelling along a connector ----
+   The runner spans the connector and slides from fully left of it to flush with it, carrying
+   the dot on its right edge, so the dot crosses the connector using transform alone (no
+   per-frame layout, no animated custom properties: both cost Safari frames). */
+.route-run {
+  position: absolute;
+  inset: 0;
+  animation: route-run var(--route-speed, 2.6s) cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+.route-run::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 9999px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+}
+@keyframes route-run {
+  0% { transform: translateX(-100%); opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateX(0); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  .route-run { display: none; }
   .animate-float,
   .pulse-dot::after { animation: none; }
   *,

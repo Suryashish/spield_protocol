@@ -19,7 +19,7 @@ const wallet = 'GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF';
 const entry = join(temporary, 'entry.ts');
 await writeFile(
   entry,
-  `export * from '../src/lib/config';export * from '../src/lib/ustry';export * from '../src/lib/ustry-conversion';export {server,writeContract} from '../src/lib/soroban';`,
+  `export * from '../src/lib/config';export * from '../src/lib/ustry';export * from '../src/lib/ustry-conversion';export * from '../src/lib/ustry-route';export {server,writeContract} from '../src/lib/soroban';`,
 );
 try {
   const obs = (price, ageSecs = 0) => ({ price, timestamp: BigInt(Math.floor(Date.now() / 1000) - ageSecs) });
@@ -252,6 +252,23 @@ try {
     // Testnet profile must be exactly what the app used before conversion became network-aware.
     assert.equal(app.CONVERSION.network, 'testnet');
     assert.equal(app.USTRY_ISSUER, 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4');
+    // Funding routes: what the deposit card draws is what it signs, one edge per signature.
+    const shape = (r) => ({ nodes: r.nodes.map((n) => n.kind), edges: r.edges.map((e) => `${e.kind}:${e.label}`) });
+    assert.deepEqual(shape(app.fundRoute('ptyt', 'enter', 'usdc')), { nodes: ['usdc', 'ustry', 'ptyt'], edges: ['dex:Stellar DEX', 'series:Mint'] });
+    assert.deepEqual(shape(app.fundRoute('ptyt', 'enter', 'ustry')), { nodes: ['ustry', 'ptyt'], edges: ['series:Mint'] });
+    assert.deepEqual(shape(app.fundRoute('ptyt', 'exit', 'usdc')), { nodes: ['ptyt', 'ustry', 'usdc'], edges: ['series:Combine', 'dex:Stellar DEX'] });
+    assert.deepEqual(shape(app.fundRoute('ptyt', 'exit', 'ustry')), { nodes: ['ptyt', 'ustry'], edges: ['series:Combine'] });
+    assert.deepEqual(shape(app.fundRoute('ptyt', 'exit', 'ustry', true)), { nodes: ['pt', 'ustry'], edges: ['series:Redeem'] });
+    assert.deepEqual(shape(app.fundRoute('receipt', 'enter', 'usdc')), { nodes: ['usdc', 'ustry', 'receipt'], edges: ['dex:Stellar DEX', 'series:Deposit'] });
+    assert.deepEqual(shape(app.fundRoute('receipt', 'exit', 'ustry')), { nodes: ['receipt', 'ustry'], edges: ['series:Withdraw'] });
+    assert.deepEqual(shape(app.fundRoute('receipt', 'exit', 'usdc')), { nodes: ['receipt', 'ustry', 'usdc'], edges: ['series:Withdraw', 'dex:Stellar DEX'] });
+    // Face and payout use the contract's floor rounding. Series 2's live factor on 2026-11-16:
+    // 10 USTRY mints 11.0810799 face (10 x the $1.108108 high-water, floored), and that face
+    // redeems for 9.9999999 USTRY: rounding always favours the series, never the caller.
+    const liveFactor = 902439112433084140n;
+    assert.equal(app.faceFor(100000000n, liveFactor), 110810799n);
+    assert.equal(app.tokensFor(110810799n, liveFactor), 99999999n);
+    assert.equal(app.faceFor(100000000n, 0n), 0n);
     // Circle test USDC is the only USDC: the sandbox USTRY book trades only against it. GATAL
     // (the Blend testnet asset) reached USTRY only through a GATAL/Circle pool ~60x off.
     assert.deepEqual(app.CONVERSION.usdc.map((u) => u.issuer), [app.CIRCLE_ISSUER]);

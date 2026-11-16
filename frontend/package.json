@@ -15,6 +15,7 @@
     "test:ustry": "node scripts/test-ustry.mjs",
     "test:ustry:mainnet": "node scripts/test-ustry-mainnet-readonly.mjs",
     "test:ustry:browser": "node scripts/test-ustry-browser.mjs",
+    "test:ustry:routes:live": "node scripts/test-ustry-routes-live.mjs",
     "test:activity-guide:browser": "node scripts/test-activity-guide-browser.mjs"
   },
   "dependencies": {

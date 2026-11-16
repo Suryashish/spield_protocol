@@ -237,6 +237,14 @@ export async function writeUstry(
     throw new Error('Unsupported USTRY action.');
   return writeContract(wallet, c.series, method, args, ustryErrorFormatter(c));
 }
+/** USD face a split of `tokens` USTRY mints at `factor`, rounded down as the contract does. */
+export function faceFor(tokens: bigint, factor: bigint): bigint {
+  return factor > 0n ? (tokens * FACTOR_SCALE) / factor : 0n;
+}
+/** USTRY a redemption of `face` pays at `factor`, rounded down as the contract does. */
+export function tokensFor(face: bigint, factor: bigint): bigint {
+  return (face * factor) / FACTOR_SCALE;
+}
 export function entitlement(h: Holding, state: UstryState): bigint {
   return (
     h.accrued + (h.factor > state.factor ? (h.yt * (h.factor - state.factor)) / FACTOR_SCALE : 0n)

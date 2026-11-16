@@ -28,6 +28,8 @@ export type AmountFieldProps = {
   label: React.ReactNode;
   /** The asset the figure is in — a ticker, or any node (a token disc, say). */
   token?: React.ReactNode;
+  /** Replaces the token chip with a control that draws its own chip (an asset picker, say). */
+  tokenControl?: React.ReactNode;
   value: string;
   /** Omit to render a read-only figure — the quoted side of a swap. */
   onChange?: (value: string) => void;
@@ -57,6 +59,7 @@ const HINT: Record<NonNullable<AmountFieldProps['hintTone']>, string> = {
 const AmountField = ({
   label,
   token,
+  tokenControl,
   value,
   onChange,
   placeholder = '0.0',
@@ -133,7 +136,7 @@ const AmountField = ({
         )}
 
         {loading && <Loader2 size={14} className="shrink-0 animate-spin text-subtle" />}
-        {token && <span className="token-chip">{token}</span>}
+        {tokenControl ?? (token && <span className="token-chip">{token}</span>)}
       </div>
 
       {hint && (

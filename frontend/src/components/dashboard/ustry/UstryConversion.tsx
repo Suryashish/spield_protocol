@@ -96,7 +96,7 @@ export default function UstryConversion({
     const id = push({ kind: 'pending', title: label, message: 'Confirm in your wallet…' });
     try {
       const result = await fn();
-      update(id, { kind: 'success', title: label + ' confirmed', hash: result.hash });
+      update(id, { kind: 'success', title: label + ' confirmed', hash: result.hash, message: undefined });
       if (mounted.current) {
         setQuote(null);
         await onConfirmed(result.hash);
@@ -162,21 +162,24 @@ export default function UstryConversion({
             </button>
           ))}
         </div>
-        <IssuerSelect
-          label="Conversion USDC issuer"
-          value={issuer}
-          disabled={busy}
-          onChange={(value) => {
-            invalidate();
-            setIssuer(value);
-          }}
-        >
-          {CONVERSION.usdc.map((u) => (
-            <option key={u.issuer} value={u.issuer}>
-              {u.label}
-            </option>
-          ))}
-        </IssuerSelect>
+        {/* Only a choice when the network offers more than one USDC; today both offer one. */}
+        {CONVERSION.usdc.length > 1 && (
+          <IssuerSelect
+            label="Conversion USDC issuer"
+            value={issuer}
+            disabled={busy}
+            onChange={(value) => {
+              invalidate();
+              setIssuer(value);
+            }}
+          >
+            {CONVERSION.usdc.map((u) => (
+              <option key={u.issuer} value={u.issuer}>
+                {u.label}
+              </option>
+            ))}
+          </IssuerSelect>
+        )}
         <AmountField
           label="You pay"
           token={source.code}

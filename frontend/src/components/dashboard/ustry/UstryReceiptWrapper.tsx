@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, Loader2, Package, Wallet } from 'lucide-react';
+import type { Asset } from '@stellar/stellar-sdk';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
@@ -13,14 +14,16 @@ import {
   conversionQuote,
   executeConversion,
   missingTrustlines,
-  NavUnavailableError,
   SLIPPAGE_LABEL,
   swapAsset,
   USTRY_ISSUER,
   type ConversionQuote,
 } from '@/lib/ustry-conversion';
-import { FACTOR_SCALE, quantity, units } from '@/lib/ustry';
+import { faceFor, quantity, tokensFor, units } from '@/lib/ustry';
+import { fundRoute, type FundAsset } from '@/lib/ustry-route';
 import AmountField from '../sections/AmountField';
+import AssetPicker from './AssetPicker';
+import FundRoute, { type RouteProgress } from './FundRoute';
 import IssuerSelect from './IssuerSelect';
 import type { UstryDashboardModel } from './useUstryDashboard';
 
@@ -33,6 +36,24 @@ const amountOf = (value: string) => {
     return 0n;
   }
 };
+/** The funding asset is remembered across visits; storage may be unavailable. */
+const ASSET_KEY = 'spield.ustry.fundAsset';
+function savedAsset(): FundAsset {
+  try {
+    return localStorage.getItem(ASSET_KEY) === 'ustry' ? 'ustry' : 'usdc';
+  } catch {
+    return 'usdc';
+  }
+}
+/** Exit minimum, 0.5% under the expected payout. v2 pays from the stored factor, which is never
+ *  below the folded one shown here, so this only absorbs rounding and a late fold. */
+const EXIT_MIN_BPS = 9950n;
+/** Direct USTRY deposit minimum face. The factor only falls (the high-water mark only rises), so
+ *  the face a deposit mints can only grow after this read; the 0.05% covers rounding. */
+const DIRECT_FACE_BPS = 9995n;
+/** How long the finished route stays lit before returning to its preview. */
+const DONE_HOLD_MS = 4500;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function UstryReceiptWrapper({
   model: m,
@@ -45,9 +66,11 @@ export default function UstryReceiptWrapper({
   // A matured series takes no deposits (the contract refuses them), so open on the exit, as
   // Blend's DepositPanel does for an ended series.
   const [mode, setMode] = useState<Mode>(() => (m.matured ? 'unwrap' : 'wrap'));
+  const [asset, setAssetState] = useState<FundAsset>(savedAsset);
   const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
   const [amount, setAmount] = useState('');
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
+  const [ustryBalance, setUstryBalance] = useState<bigint | null>(null);
   // How many of the USDC + USTRY trustlines the wallet still lacks (null: unknown).
   const [missingLines, setMissingLines] = useState<number | null>(null);
   const [quote, setQuote] = useState<ConversionQuote | null>(null);
@@ -56,65 +79,84 @@ export default function UstryReceiptWrapper({
   const [busy, setBusy] = useState(false);
   const [quoting, setQuoting] = useState(false);
   const [phase, setPhase] = useState('');
-  // The last quote failed only because the NAV is stale or missing.
-  const [navBlocked, setNavBlocked] = useState(false);
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
   const [now, setNow] = useState(() => Date.now());
   const generation = useRef(0);
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const usdc = swapAsset('USDC', issuer);
   const ustry = swapAsset('USTRY', USTRY_ISSUER);
+  const viaUsdc = asset === 'usdc';
+  const entering = mode === 'wrap';
+  const route = useMemo(
+    () => fundRoute(product, entering ? 'enter' : 'exit', asset, m.matured),
+    [product, entering, asset, m.matured],
+  );
   const entered = amountOf(amount);
   const factor = m.data?.state.factor ?? 0n;
-  // Every quote is checked against this NAV observation (freshness and price) before it can be
-  // shown or executed.
+  // Every USDC quote is checked against this NAV observation (freshness and price) before it can
+  // be shown or executed. The direct USTRY route never needs it.
   const navPrice = m.data?.latest.price;
   const navTime = m.data?.latest.timestamp;
   const nav = useMemo(
     () => (navPrice !== undefined && navTime !== undefined ? { price: navPrice, timestamp: navTime } : null),
     [navPrice, navTime],
   );
-  const expectedPayout =
-    product === 'ptyt' && factor > 0n ? (entered * factor) / FACTOR_SCALE : entered;
-  // v2 exits never read the oracle. When only the USDC leg is blocked by a stale NAV, the exit
-  // still runs and pays out in USTRY instead of waiting on the feed.
-  const inKindExit = mode === 'unwrap' && navBlocked && m.data?.exitsNeedNav === false;
-  const quoteInput = mode === 'wrap' ? entered : expectedPayout;
-  const estimatedFace =
-    quote && factor > 0n ? (quote.output * FACTOR_SCALE) / factor : 0n;
+  // USTRY an exit pays out: PT face at the series factor, or receipts one for one.
+  const expectedPayout = product === 'ptyt' ? tokensFor(entered, factor) : entered;
+  const exitMinimum = (expectedPayout * EXIT_MIN_BPS) / 10000n;
+  const quoteInput = !viaUsdc ? 0n : entering ? entered : expectedPayout;
+  const expired = viaUsdc && !!quote && now >= quote.expires;
+  const quoteReady =
+    !!quote &&
+    quote.wallet === m.address &&
+    quote.seriesId === m.activeSeries.id &&
+    quote.amount === quoteInput &&
+    !expired;
+  // On entry, the USTRY the series receives: the quoted swap output, or the amount itself.
+  const depositTokens = entering ? (viaUsdc ? (quoteReady ? quote.output : 0n) : entered) : 0n;
+  const estimatedFace = product === 'ptyt' ? faceFor(depositTokens, factor) : 0n;
   const minimumFace =
-    quote && factor > 0n ? (((quote.minimum * FACTOR_SCALE) / factor) * 9950n) / 10000n : 0n;
-  const available =
-    mode === 'wrap'
-      ? usdcBalance
-      : product === 'receipt'
-        ? (m.data?.holding.receipt ?? null)
-        : m.data
-          ? m.matured
+    product !== 'ptyt' || !entering
+      ? 0n
+      : viaUsdc
+        ? quoteReady
+          ? (faceFor(quote.minimum, factor) * 9950n) / 10000n
+          : 0n
+        : (faceFor(entered, factor) * DIRECT_FACE_BPS) / 10000n;
+  const position =
+    product === 'receipt'
+      ? (m.data?.holding.receipt ?? null)
+      : m.data
+        ? m.matured
+          ? m.data.holding.pt
+          : m.data.holding.pt < m.data.holding.yt
             ? m.data.holding.pt
-            : m.data.holding.pt < m.data.holding.yt
-              ? m.data.holding.pt
-              : m.data.holding.yt
-          : null;
+            : m.data.holding.yt
+        : null;
+  const available = entering ? (viaUsdc ? usdcBalance : ustryBalance) : position;
   const overBalance = available !== null && entered > available;
   const capExceeded =
-    mode === 'wrap' &&
-    !!quote &&
-    !!m.data &&
-    m.data.state.receipts + m.data.state.backing + quote.output > m.data.cap;
-  const faceTooSmall = product === 'ptyt' && mode === 'wrap' && !!quote && minimumFace <= 0n;
-  const expired = !!quote && now >= quote.expires;
+    entering && !!m.data && depositTokens > 0n && m.data.state.receipts + m.data.state.backing + depositTokens > m.data.cap;
+  const faceTooSmall = product === 'ptyt' && entering && depositTokens > 0n && minimumFace <= 0n;
+  const positionLabel = product === 'ptyt' ? (m.matured ? 'PT' : 'PT + YT') : 'sUSTRY';
+  const assetLabel = viaUsdc ? 'USDC' : 'USTRY';
 
   const refreshBalance = useCallback(async () => {
     if (!m.address) {
       setUsdcBalance(null);
+      setUstryBalance(null);
       setMissingLines(null);
       return;
     }
     const usdcAsset = swapAsset('USDC', issuer);
-    const [balance, missing] = await Promise.allSettled([
+    const ustryAsset = swapAsset('USTRY', USTRY_ISSUER);
+    const [usdcResult, ustryResult, missing] = await Promise.allSettled([
       conversionBalance(m.address, usdcAsset),
-      missingTrustlines(m.address, [usdcAsset, swapAsset('USTRY', USTRY_ISSUER)]),
+      conversionBalance(m.address, ustryAsset),
+      missingTrustlines(m.address, [usdcAsset, ustryAsset]),
     ]);
-    setUsdcBalance(balance.status === 'fulfilled' ? balance.value : null);
+    setUsdcBalance(usdcResult.status === 'fulfilled' ? usdcResult.value : null);
+    setUstryBalance(ustryResult.status === 'fulfilled' ? ustryResult.value : null);
     setMissingLines(missing.status === 'fulfilled' ? missing.value.length : null);
   }, [m.address, issuer]);
 
@@ -131,6 +173,12 @@ export default function UstryReceiptWrapper({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
@@ -155,21 +203,19 @@ export default function UstryReceiptWrapper({
         const result = await conversionQuote(
           m.address ?? '',
           m.activeSeries.id,
-          mode === 'wrap' ? swapAsset('USDC', issuer) : swapAsset('USTRY', USTRY_ISSUER),
-          mode === 'wrap' ? swapAsset('USTRY', USTRY_ISSUER) : swapAsset('USDC', issuer),
+          entering ? swapAsset('USDC', issuer) : swapAsset('USTRY', USTRY_ISSUER),
+          entering ? swapAsset('USTRY', USTRY_ISSUER) : swapAsset('USDC', issuer),
           quoteInput,
           nav,
         );
         if (request === generation.current) {
           setQuote(result);
           setError('');
-          setNavBlocked(false);
         }
       } catch (cause) {
         if (request === generation.current) {
           setQuote(null);
           setError(cause instanceof Error ? cause.message : 'Could not get a quote.');
-          setNavBlocked(cause instanceof NavUnavailableError);
         }
       } finally {
         if (request === generation.current) setQuoting(false);
@@ -182,28 +228,38 @@ export default function UstryReceiptWrapper({
       clearInterval(interval);
       generationRef.current++;
     };
-  }, [quoteInput, mode, issuer, m.address, m.activeSeries.id, busy, nav]);
+  }, [quoteInput, entering, issuer, m.address, m.activeSeries.id, busy, nav]);
 
-  function reset(nextMode?: Mode, nextIssuer?: string, nextAmount?: string) {
+  function reset(next: { mode?: Mode; asset?: FundAsset; issuer?: string; amount?: string } = {}) {
     generation.current++;
+    if (doneTimer.current) clearTimeout(doneTimer.current);
     setQuote(null);
     setError('');
     setActionError('');
     setQuoting(false);
-    if (nextMode) setMode(nextMode);
-    if (nextIssuer) setIssuer(nextIssuer);
-    if (nextAmount !== undefined) setAmount(nextAmount);
+    setProgress({ state: 'idle' });
+    if (next.mode) setMode(next.mode);
+    if (next.issuer) setIssuer(next.issuer);
+    if (next.amount !== undefined) setAmount(next.amount);
+    if (next.asset) {
+      setAssetState(next.asset);
+      try {
+        localStorage.setItem(ASSET_KEY, next.asset);
+      } catch {
+        /* optional */
+      }
+    }
   }
 
-  async function ensureTrustlines() {
+  async function ensureTrustlines(assets: Asset[]) {
     if (!m.address) return;
-    const missing = await missingTrustlines(m.address, [usdc, ustry]);
+    const missing = await missingTrustlines(m.address, assets);
     if (!missing.length) return;
     setPhase('Add required asset trustlines');
     const toast = push({ kind: 'pending', title: 'Add asset trustlines', message: 'Confirm in your wallet…' });
     try {
       const result = await addConversionTrustlines(m.address, m.activeSeries.id, missing);
-      update(toast, { kind: 'success', title: 'Trustlines added', hash: result.hash });
+      update(toast, { kind: 'success', title: 'Trustlines added', hash: result.hash, message: undefined });
     } catch (cause) {
       update(toast, { kind: 'error', title: 'Trustline setup failed', message: String(cause) });
       throw cause;
@@ -216,7 +272,7 @@ export default function UstryReceiptWrapper({
     setBusy(true);
     setActionError('');
     try {
-      await ensureTrustlines();
+      await ensureTrustlines([usdc, ustry]);
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Trustline setup failed.');
     } finally {
@@ -232,7 +288,7 @@ export default function UstryReceiptWrapper({
     const toast = push({ kind: 'pending', title: 'Swap assets', message: 'Confirm in your wallet…' });
     try {
       const result = await executeConversion(m.address, q);
-      update(toast, { kind: 'success', title: 'Swap confirmed', hash: result.hash });
+      update(toast, { kind: 'success', title: 'Swap confirmed', hash: result.hash, message: undefined });
       await m.onConverted(result.hash);
     } catch (cause) {
       update(toast, { kind: 'error', title: 'Swap failed', message: String(cause) });
@@ -240,117 +296,119 @@ export default function UstryReceiptWrapper({
     }
   }
 
+  /** Waits for Horizon to show at least `minimum` more USTRY than `before`. A Soroban payout or
+   *  a DEX fill can land a ledger ahead of the account view the next step reads. */
+  async function receivedUstry(address: string, before: bigint, minimum: bigint) {
+    let received = 0n;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const after = await conversionBalance(address, ustry);
+      received = after > before ? after - before : 0n;
+      if (received >= minimum) break;
+      await sleep(1000);
+    }
+    return received;
+  }
+
   async function submit() {
     if (
       !m.address ||
-      (!inKindExit &&
-        (!quote ||
-          quote.wallet !== m.address ||
-          quote.seriesId !== m.activeSeries.id ||
-          quote.amount !== quoteInput ||
-          expired)) ||
+      (viaUsdc && !quoteReady) ||
+      entered <= 0n ||
       busy ||
       quoting ||
       overBalance ||
       capExceeded ||
       faceTooSmall ||
       (product === 'ptyt' && factor <= 0n)
-    ) return;
+    )
+      return;
     const address = m.address;
+    if (doneTimer.current) clearTimeout(doneTimer.current);
     setBusy(true);
     setActionError('');
+    setProgress({ state: 'idle' });
+    let step = -1;
+    const begin = (i: number) => {
+      step = i;
+      setProgress({ state: 'running', step: i });
+    };
     try {
-      await ensureTrustlines();
-      if (mode === 'wrap') {
-        if (!quote) return;
+      await ensureTrustlines(viaUsdc ? [usdc, ustry] : [ustry]);
+      if (entering) {
         if (m.entryBlocked) throw new Error('USTRY deposits are currently unavailable.');
-        const before = await conversionBalance(address, ustry);
-        // A new quote accounts for time spent adding trustlines and signing in the wallet.
-        const fresh = await conversionQuote(address, m.activeSeries.id, usdc, ustry, entered, nav);
-        if (fresh.output < quote.minimum)
-          throw new Error('The new sUSTRY estimate is below your reviewed minimum. Get a new quote before swapping.');
         const snapshot = m.data;
-        if (
-          !snapshot ||
-          snapshot.state.receipts + snapshot.state.backing + fresh.output > snapshot.cap
-        )
-          throw new Error('The latest quote exceeds this series’ USTRY deposit cap.');
-        await convert({
-          ...fresh,
-          minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum,
-        });
-        let received = 0n;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const after = await conversionBalance(address, ustry);
-          received = after > before ? after - before : 0n;
-          if (received >= fresh.minimum) break;
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+        let tokens = entered;
+        if (viaUsdc) {
+          if (!quote) return;
+          const before = await conversionBalance(address, ustry);
+          // A new quote accounts for time spent adding trustlines and signing in the wallet.
+          const fresh = await conversionQuote(address, m.activeSeries.id, usdc, ustry, entered, nav);
+          if (fresh.output < quote.minimum)
+            throw new Error('The new USTRY estimate is below your reviewed minimum. Review the new quote before swapping.');
+          if (!snapshot || snapshot.state.receipts + snapshot.state.backing + fresh.output > snapshot.cap)
+            throw new Error('The latest quote exceeds this series’ USTRY deposit cap.');
+          begin(0);
+          await convert({ ...fresh, minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum });
+          tokens = await receivedUstry(address, before, fresh.minimum);
+          if (tokens < fresh.minimum)
+            throw new Error('The swap succeeded, but the USTRY is not visible yet. It is in your wallet: refresh, then pay with USTRY to finish without swapping again.');
+        } else if (!snapshot || snapshot.state.receipts + snapshot.state.backing + entered > snapshot.cap) {
+          throw new Error('This amount exceeds this series’ USTRY deposit cap.');
         }
-        if (received < fresh.minimum)
-          throw new Error('The swap succeeded, but the received USTRY is not visible yet. It remains in your wallet; retry depositing after balances refresh.');
+        begin(viaUsdc ? 1 : 0);
         setPhase(product === 'ptyt' ? 'Mint PT + YT' : 'Deposit into sUSTRY');
         const minted =
           product === 'ptyt'
-            ? await m.transact('Deposit USDC and mint PT + YT', 'deposit_split', received, minimumFace || 1n)
-            : await m.transact('Deposit USTRY into sUSTRY', 'deposit', received);
+            ? await m.transact(`Deposit ${assetLabel} and mint PT + YT`, 'deposit_split', tokens, minimumFace || 1n)
+            : await m.transact(`Deposit ${assetLabel} into sUSTRY`, 'deposit', tokens);
         if (!minted)
           throw new Error(
-            product === 'ptyt'
-              ? 'The USDC swap succeeded, but PT + YT minting failed. Your USTRY remains in your wallet.'
-              : 'The swap succeeded, but the sUSTRY deposit failed. Your USTRY remains in your wallet.',
+            viaUsdc
+              ? `The USDC swap succeeded, but the ${product === 'ptyt' ? 'PT + YT mint' : 'sUSTRY deposit'} did not. The USTRY is in your wallet: pay with USTRY to finish without swapping again.`
+              : `The ${product === 'ptyt' ? 'PT + YT mint' : 'sUSTRY deposit'} did not go through. Your USTRY is still in your wallet.`,
           );
       } else {
         const before = await conversionBalance(address, ustry);
-        setPhase(product === 'ptyt' ? 'Combine PT + YT' : 'Withdraw sUSTRY');
+        begin(0);
+        setPhase(product === 'ptyt' ? (m.matured ? 'Redeem PT' : 'Combine PT + YT') : 'Withdraw sUSTRY');
         const withdrawn =
           product === 'ptyt'
             ? await m.transact(
-                m.matured ? 'Redeem PT for USDC' : 'Combine PT + YT for USDC',
+                `${m.matured ? 'Redeem PT' : 'Combine PT + YT'} for ${assetLabel}`,
                 'redeem',
                 entered,
-                (expectedPayout * 9950n) / 10000n || 1n,
+                exitMinimum || 1n,
               )
-            : await m.transact('Withdraw sUSTRY', 'withdraw_receipts', entered);
+            : await m.transact(`Withdraw sUSTRY to ${assetLabel}`, 'withdraw_receipts', entered);
         if (!withdrawn)
           throw new Error(
             product === 'ptyt'
-              ? 'The PT redemption failed. Your PT and YT remain in your wallet.'
-              : 'The sUSTRY withdrawal failed. Your receipts remain in your wallet.',
+              ? `The ${m.matured ? 'redemption' : 'combine'} did not go through. Your ${positionLabel} is still in your wallet.`
+              : 'The sUSTRY withdrawal did not go through. Your receipts are still in your wallet.',
           );
-        // Horizon can lag the Soroban withdrawal, while the next payment needs
-        // the newly returned USTRY in its account balance.
-        let received = 0n;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const after = await conversionBalance(address, ustry);
-          received = after > before ? after - before : 0n;
-          if (received >= (product === 'ptyt' ? (expectedPayout * 9950n) / 10000n : entered)) break;
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-        if (received <= 0n)
-          throw new Error('The withdrawal succeeded, but USTRY is not visible in your wallet yet. It remains yours; use Markets after balances refresh.');
-        if (!quote) {
-          // In-kind exit: the NAV feed is stale, so the payout stays in USTRY.
-          push({
-            kind: 'success',
-            title: `${units(received)} USTRY returned to your wallet`,
-            message: 'Convert it to USDC on Markets once the NAV feed updates.',
-          });
-        } else {
+        if (viaUsdc) {
+          const received = await receivedUstry(address, before, product === 'ptyt' ? exitMinimum : entered);
+          if (received <= 0n)
+            throw new Error('The withdrawal succeeded, but the USTRY is not visible yet. It is in your wallet; sell it on Markets after balances refresh.');
+          begin(1);
           const fresh = await conversionQuote(address, m.activeSeries.id, ustry, usdc, received, nav);
-          if (fresh.output < quote.minimum)
-            throw new Error('The withdrawal succeeded, but the new USDC quote is below your reviewed minimum. Your USTRY remains in your wallet; review a new rate on Markets.');
+          if (quote && fresh.output < quote.minimum)
+            throw new Error('The withdrawal succeeded, but the USDC quote is now below your reviewed minimum. Your USTRY is in your wallet; review a new rate on Markets.');
           await convert({
             ...fresh,
-            minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum,
+            minimum: quote && quote.minimum > fresh.minimum ? quote.minimum : fresh.minimum,
           });
         }
       }
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), DONE_HOLD_MS);
       setAmount('');
       setQuote(null);
       await refreshBalance();
     } catch (cause) {
       setQuote(null);
-      setActionError(cause instanceof Error ? cause.message : 'The conversion could not finish.');
+      setProgress(step >= 0 ? { state: 'failed', step } : { state: 'idle' });
+      setActionError(cause instanceof Error ? cause.message : 'The transaction could not finish.');
       await refreshBalance();
     } finally {
       setBusy(false);
@@ -361,12 +419,78 @@ export default function UstryReceiptWrapper({
   const disabled = busy || quoting || m.busy || !m.onCorrectNetwork || m.loading;
   // Deposit's primary action is DepositPanel's tall button; the wrapper keeps SrWrapPanel's default.
   const buttonClass = product === 'ptyt' ? 'h-11 w-full text-[14px] font-medium' : 'w-full';
+  const verb =
+    product === 'ptyt'
+      ? entering
+        ? 'Deposit'
+        : m.matured
+          ? 'Redeem'
+          : 'Combine'
+      : entering
+        ? 'Wrap'
+        : 'Unwrap';
+  const exitBlocked = product === 'ptyt' && !entering && m.unsafe;
+  const label = busy
+    ? phase || 'Working…'
+    : quoting
+      ? 'Updating quote…'
+      : !m.onCorrectNetwork
+        ? 'Switch wallet network'
+        : m.frozen
+          ? 'Frozen: custody shortfall'
+          : entering && m.entryBlocked
+            ? 'Deposits unavailable'
+            : exitBlocked
+              ? m.data?.cannotSettle
+                ? 'Locked: series cannot settle'
+                : 'Waiting for valid NAV'
+              : entered <= 0n
+                ? 'Enter an amount'
+                : viaUsdc && !quoteReady
+                  ? 'Waiting for live quote'
+                  : entering
+                    ? `${verb} ${assetLabel}`
+                    : `${verb} to ${assetLabel}`;
+  // A failed USDC leg has a one-click way out when the direct route would work instead.
+  const offerDirect =
+    viaUsdc && !busy && !!error && (!entering || (ustryBalance ?? 0n) > 0n);
+  const receiveValue = entering
+    ? product === 'ptyt'
+      ? estimatedFace > 0n
+        ? units(estimatedFace)
+        : ''
+      : depositTokens > 0n
+        ? units(depositTokens)
+        : ''
+    : viaUsdc
+      ? quoteReady
+        ? units(quote.output)
+        : ''
+      : expectedPayout > 0n
+        ? units(expectedPayout)
+        : '';
+  const minimumText = entering
+    ? product === 'ptyt'
+      ? minimumFace > 0n
+        ? `${units(minimumFace)} PT + ${units(minimumFace)} YT`
+        : '—'
+      : depositTokens > 0n
+        ? `${units(viaUsdc && quoteReady ? quote.minimum : entered)} sUSTRY`
+        : '—'
+    : viaUsdc
+      ? quoteReady
+        ? `${units(quote.minimum)} USDC`
+        : '—'
+      : entered > 0n
+        ? `${units(product === 'ptyt' ? exitMinimum : entered)} USTRY`
+        : '—';
+
   return (
     <Card className="h-full rounded-xl">
       <CardHeader>
         <CardTitle className="flex items-center justify-between">
           {product === 'ptyt' ? (
-            <span>{mode === 'wrap' ? 'Deposit' : m.matured ? 'Redeem' : 'Combine'}</span>
+            <span>{verb}</span>
           ) : (
             <span className="flex items-center gap-2">
               <Package className="h-4 w-4" aria-hidden />
@@ -377,30 +501,30 @@ export default function UstryReceiptWrapper({
             title={product === 'ptyt' ? 'Deposit & Mint' : 'sUSTRY Receipt'}
             content={
               product === 'ptyt'
-                ? 'USDC is converted to USTRY, then split into equal PT (USD face, principal) and YT (yield above the NAV high). Combining burns equal PT + YT and converts the USTRY back to USDC.'
-                : 'sUSTRY is an unsplit USTRY receipt. It holds the USTRY itself, so exiting it never needs a live NAV observation.'
+                ? 'Pay with USDC (swapped for USTRY on the Stellar DEX first) or with USTRY directly. The USTRY is split into equal PT (USD face, principal) and YT (yield above the NAV high). Combining burns equal PT + YT and pays USTRY, which you can keep or have sold for USDC.'
+                : 'sUSTRY is an unsplit USTRY receipt. It holds the USTRY itself, so exiting it never needs a live NAV observation. Enter and exit with USDC or USTRY.'
             }
           />
         </CardTitle>
         <CardDescription>
           {product === 'ptyt'
-            ? mode === 'wrap'
-              ? 'Supply USDC to mint a principal token (PT) + a yield token (YT)'
+            ? entering
+              ? 'Supply USDC or USTRY to mint a principal token (PT) + a yield token (YT)'
               : m.matured
-                ? 'Burn PT for its USTRY allocation, paid out in USDC'
-                : 'Burn PT + YT together to exit, paid out in USDC'
-            : 'Enter with USDC and receive sUSTRY receipts, or withdraw to USDC.'}
+                ? 'Burn PT for its USTRY allocation, paid in USTRY or USDC'
+                : 'Burn PT + YT together to exit, paid in USTRY or USDC'
+            : 'Enter with USDC or USTRY for sUSTRY receipts, or withdraw to either.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1" aria-label="Wrapper direction">
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1" aria-label="Direction">
           {(['wrap', 'unwrap'] as const).map((next) => (
             <button
               key={next}
               type="button"
               aria-pressed={mode === next}
               disabled={busy}
-              onClick={() => reset(next, undefined, '')}
+              onClick={() => reset({ mode: next, amount: '' })}
               className={cn(
                 'rounded-md px-2 py-1.5 text-xs font-medium transition',
                 mode === next
@@ -410,109 +534,146 @@ export default function UstryReceiptWrapper({
             >
               <span className="block">
                 {product === 'ptyt'
-                  ? next === 'wrap' ? 'Deposit' : m.matured ? 'Redeem' : 'Combine'
-                  : next === 'wrap' ? 'Wrap' : 'Unwrap'}
+                  ? next === 'wrap'
+                    ? 'Deposit'
+                    : m.matured
+                      ? 'Redeem'
+                      : 'Combine'
+                  : next === 'wrap'
+                    ? 'Wrap'
+                    : 'Unwrap'}
               </span>
               <span className="block text-[10px] opacity-70">
-                {product === 'ptyt'
-                  ? next === 'wrap' ? 'USDC → PT + YT' : m.matured ? 'PT → USDC' : 'PT + YT → USDC'
-                  : next === 'wrap' ? 'USDC → sUSTRY' : 'sUSTRY → USDC'}
+                {next === 'wrap'
+                  ? `USDC / USTRY → ${product === 'ptyt' ? 'PT + YT' : 'sUSTRY'}`
+                  : `${product === 'ptyt' ? (m.matured ? 'PT' : 'PT + YT') : 'sUSTRY'} → USDC / USTRY`}
               </span>
             </button>
           ))}
         </div>
-        <IssuerSelect
-          label="USDC issuer"
-          value={issuer}
-          disabled={busy}
-          onChange={(value) => reset(undefined, value)}
-        >
-          {CONVERSION.usdc.map((u) => (
-            <option key={u.issuer} value={u.issuer}>
-              {u.label}
-            </option>
-          ))}
-        </IssuerSelect>
+        {/* Only a choice when the network offers more than one USDC; today both offer one. */}
+        {viaUsdc && CONVERSION.usdc.length > 1 && (
+          <IssuerSelect
+            label="USDC issuer"
+            value={issuer}
+            disabled={busy}
+            onChange={(value) => reset({ issuer: value })}
+          >
+            {CONVERSION.usdc.map((u) => (
+              <option key={u.issuer} value={u.issuer}>
+                {u.label}
+              </option>
+            ))}
+          </IssuerSelect>
+        )}
         <AmountField
           label="You pay"
-          token={mode === 'wrap' ? 'USDC' : product === 'ptyt' ? m.matured ? 'PT' : 'PT + YT' : 'sUSTRY'}
+          token={entering ? assetLabel : positionLabel}
+          tokenControl={
+            entering ? (
+              <AssetPicker
+                label="Pay with"
+                value={asset}
+                disabled={busy}
+                balances={{ usdc: usdcBalance, ustry: ustryBalance }}
+                onChange={(next) => reset({ asset: next })}
+              />
+            ) : undefined
+          }
           value={amount}
-          onChange={(value) => reset(undefined, undefined, value)}
+          onChange={(value) => reset({ amount: value })}
           disabled={busy}
           balance={available === null ? '—' : units(available)}
-          onMax={available !== null && available > 0n ? () => reset(undefined, undefined, units(available)) : undefined}
+          onMax={available !== null && available > 0n ? () => reset({ amount: units(available) }) : undefined}
           invalid={overBalance || (amount !== '' && entered === 0n)}
         />
-        {product === 'ptyt' ? (
-          <div className="flex items-center gap-3 py-0.5">
-            <span className="rule-soft flex-1" aria-hidden="true" />
-            <span className="grid size-7 shrink-0 place-items-center rounded-full border border-border bg-card text-subtle shadow-float-sm">
-              <ArrowDown size={12} />
-            </span>
-            <span className="rule-soft flex-1" aria-hidden="true" />
-          </div>
-        ) : (
-          <div className="flex justify-center">
-            <ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden />
-          </div>
-        )}
-        {product === 'ptyt' && mode === 'wrap' ? (
+        <div className="flex items-center gap-3 py-0.5">
+          <span className="rule-soft flex-1" aria-hidden="true" />
+          <span className="grid size-7 shrink-0 place-items-center rounded-full border border-border bg-card text-subtle shadow-float-sm">
+            <ArrowDown size={12} />
+          </span>
+          <span className="rule-soft flex-1" aria-hidden="true" />
+        </div>
+        {product === 'ptyt' && entering ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <AmountField
               label="You receive"
               token="PT"
-              value={quote && !expired && estimatedFace > 0n ? units(estimatedFace) : ''}
+              value={receiveValue}
               hint="USD face; redemption value can vary"
               hintTone="brand"
               loading={quoting}
             />
-            <AmountField
-              label="You receive"
-              token="YT"
-              value={quote && !expired && estimatedFace > 0n ? units(estimatedFace) : ''}
-              hint="Variable yield"
-              hintTone="ember"
-              loading={quoting}
-            />
+            <AmountField label="You receive" token="YT" value={receiveValue} hint="Variable yield" hintTone="ember" loading={quoting} />
           </div>
         ) : (
           <AmountField
             label="You receive"
-            token={mode === 'wrap' ? 'sUSTRY' : inKindExit ? 'USTRY' : 'USDC'}
-            value={inKindExit ? units(expectedPayout) : quote && !expired ? units(quote.output) : ''}
+            token={entering ? 'sUSTRY' : assetLabel}
+            tokenControl={
+              entering ? undefined : (
+                <AssetPicker label="Receive in" value={asset} disabled={busy} onChange={(next) => reset({ asset: next })} />
+              )
+            }
+            value={receiveValue}
             hint={
-              inKindExit
-                ? 'Paid in USTRY while the NAV feed is stale'
-                : quoting
+              viaUsdc
+                ? quoting
                   ? 'Updating live quote…'
                   : 'Live exchange quote; output can change until confirmed'
+                : entering
+                  ? 'One sUSTRY per USTRY, no swap'
+                  : product === 'ptyt'
+                    ? 'Paid by the series, no swap'
+                    : 'One USTRY per sUSTRY, no swap'
             }
             hintTone="brand"
-            loading={quoting}
+            loading={viaUsdc && quoting}
           />
         )}
+        <FundRoute route={route} progress={progress} preview={entered > 0n && (!viaUsdc || quoteReady)} />
         <div className="well space-y-1.5 rounded-lg p-3 text-[12.5px]">
           <div className="flex justify-between gap-2">
-            <span className="text-muted-foreground">Minimum estimated output</span>
-            <span>
-              {quote && !expired
-                ? product === 'ptyt' && mode === 'wrap'
-                  ? `${units(minimumFace)} PT + ${units(minimumFace)} YT`
-                  : `${units(quote.minimum)} ${mode === 'wrap' ? 'sUSTRY' : 'USDC'}`
-                : '—'}
-            </span>
+            <span className="text-muted-foreground">Minimum you receive</span>
+            <span className="num text-right">{minimumText}</span>
           </div>
           {product === 'ptyt' && (
             <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">USTRY NAV</span>
-              <span>{m.data ? `$${units(m.data.latest.price, 8)} / USTRY` : '—'}</span>
+              <span className="num">{m.data ? `$${units(m.data.latest.price, 8)} / USTRY` : '—'}</span>
             </div>
           )}
-          <div className="flex justify-between gap-2"><span className="text-muted-foreground">Swap slippage limit</span><span>{SLIPPAGE_LABEL}</span></div>
-          <div className="flex justify-between gap-2"><span className="text-muted-foreground">Quote</span><span>{quoting ? 'Updating…' : quote ? expired ? 'Refreshing…' : `${Math.ceil((quote.expires - now) / 1000)}s remaining` : entered > 0n ? 'Waiting for live quote' : 'Enter an amount'}</span></div>
+          {viaUsdc ? (
+            <>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Swap slippage limit</span>
+                <span>{SLIPPAGE_LABEL}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Quote</span>
+                <span>
+                  {quoting
+                    ? 'Updating…'
+                    : quote
+                      ? expired
+                        ? 'Refreshing…'
+                        : `${Math.ceil((quote.expires - now) / 1000)}s remaining`
+                      : entered > 0n
+                        ? 'Waiting for live quote'
+                        : 'Enter an amount'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">Swap</span>
+              <span>None · straight to the series</span>
+            </div>
+          )}
         </div>
-        {CONVERSION.network === 'testnet' &&
-          mode === 'wrap' &&
+        {viaUsdc &&
+          CONVERSION.network === 'testnet' &&
+          entering &&
           !!m.address &&
           usdcBalance === 0n &&
           issuer === CONVERSION.usdc[0].issuer && (
@@ -532,41 +693,75 @@ export default function UstryReceiptWrapper({
                 {missingLines ? ' Add the trustlines first so the faucet can pay this wallet.' : ''}
               </p>
               {!!missingLines && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="w-full"
-                  disabled={disabled}
-                  onClick={() => void setupTrustlines()}
-                >
+                <Button variant="outline" size="sm" className="w-full" disabled={disabled} onClick={() => void setupTrustlines()}>
                   {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Add USDC + USTRY trustlines
                 </Button>
               )}
             </div>
           )}
-        {capExceeded && <p className="text-xs text-danger-text">The quoted USTRY exceeds this series&apos; deposit cap.</p>}
-        {faceTooSmall && <p className="text-xs text-danger-text">The estimated PT and YT output is too small. Increase the USDC amount.</p>}
-        {overBalance && <p className="text-xs text-danger-text">Insufficient {mode === 'wrap' ? 'USDC' : product === 'ptyt' ? m.matured ? 'PT' : 'PT + YT' : 'sUSTRY'} balance.</p>}
-        {error && <p role="alert" className="rounded-lg border border-danger/25 bg-danger/8 p-3 text-xs text-danger-text">{error}</p>}
-        {actionError && <p role="alert" className="rounded-lg border border-danger/25 bg-danger/8 p-3 text-xs text-danger-text">{actionError}</p>}
+        {!viaUsdc && entering && !!m.address && ustryBalance === 0n && (
+          <div className="well flex flex-col gap-2 rounded-lg p-3 text-[12.5px] leading-relaxed sm:flex-row sm:items-center sm:justify-between">
+            <p>No USTRY in this wallet yet. Pay with USDC, or buy USTRY on <Link to="/markets" className="underline">Markets</Link>.</p>
+            <Button variant="outline" size="sm" className="shrink-0" disabled={busy} onClick={() => reset({ asset: 'usdc' })}>
+              Pay with USDC
+            </Button>
+          </div>
+        )}
+        {capExceeded && <p className="text-xs text-danger-text">This amount exceeds the series&apos; USTRY deposit cap.</p>}
+        {faceTooSmall && <p className="text-xs text-danger-text">The PT and YT output is too small. Increase the amount.</p>}
+        {overBalance && <p className="text-xs text-danger-text">Insufficient {entering ? assetLabel : positionLabel} balance.</p>}
+        {error && (
+          <div role="alert" className="space-y-2 rounded-lg border border-danger/25 bg-danger/8 p-3 text-xs text-danger-text">
+            <p>{error}</p>
+            {offerDirect && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 border-danger/30 text-xs text-danger-text hover:bg-danger/10"
+                onClick={() => reset({ asset: 'ustry' })}
+              >
+                {entering ? 'Pay with USTRY instead' : 'Receive USTRY instead, no swap'}
+              </Button>
+            )}
+          </div>
+        )}
+        {actionError && (
+          <p role="alert" className="rounded-lg border border-danger/25 bg-danger/8 p-3 text-xs text-danger-text">
+            {actionError}
+          </p>
+        )}
         {!m.address ? (
-          <Button className={buttonClass} onClick={m.openWalletPicker}><Wallet className="mr-2 h-4 w-4" aria-hidden />Connect Wallet</Button>
+          <Button className={buttonClass} onClick={m.openWalletPicker}>
+            <Wallet className="mr-2 h-4 w-4" aria-hidden />
+            Connect Wallet
+          </Button>
         ) : (
           <Button
             className={buttonClass}
-            disabled={disabled || entered <= 0n || (!inKindExit && (!quote || quote.wallet !== m.address || quote.seriesId !== m.activeSeries.id || quote.amount !== quoteInput || expired)) || overBalance || capExceeded || faceTooSmall || m.frozen || (mode === 'wrap' && m.entryBlocked) || (product === 'ptyt' && (factor <= 0n || (mode === 'unwrap' && m.unsafe)))}
+            disabled={
+              disabled ||
+              entered <= 0n ||
+              (viaUsdc && !quoteReady) ||
+              overBalance ||
+              capExceeded ||
+              faceTooSmall ||
+              m.frozen ||
+              (entering && m.entryBlocked) ||
+              exitBlocked ||
+              (product === 'ptyt' && factor <= 0n)
+            }
             onClick={() => void submit()}
           >
             {(busy || quoting) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {busy ? phase : quoting ? 'Updating quote…' : !m.onCorrectNetwork ? 'Switch wallet network' : m.frozen ? 'Frozen: custody shortfall' : mode === 'wrap' && m.entryBlocked ? 'Deposits unavailable' : product === 'ptyt' && mode === 'unwrap' && m.unsafe ? m.data?.cannotSettle ? 'Locked: series cannot settle' : 'Waiting for valid NAV' : inKindExit ? product === 'ptyt' ? m.matured ? 'Redeem to USTRY' : 'Combine to USTRY' : 'Unwrap to USTRY' : !quote || expired ? 'Waiting for live quote' : product === 'ptyt' ? mode === 'wrap' ? 'Deposit USDC' : m.matured ? 'Redeem to USDC' : 'Combine to USDC' : mode === 'wrap' ? 'Wrap USDC' : 'Unwrap to USDC'}
+            {label}
           </Button>
         )}
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {product === 'ptyt'
-            ? 'USDC conversion and PT/YT minting or redemption require separate wallet confirmations. PT and YT use USD face; USDC received on exit depends on USTRY NAV and market liquidity.'
-            : 'The swap and receipt action require separate wallet confirmations.'}{' '}
-          If a later step fails, intermediate USTRY stays in your wallet. Use <Link to="/markets" className="underline">Markets</Link> to convert it back. {CONVERSION.feeAssetLabel === 'XLM' ? 'XLM' : 'Test XLM'} is needed for fees.
+          {viaUsdc
+            ? `Two wallet confirmations: the DEX swap and the series ${entering ? 'deposit' : 'payout'}. If the second one fails, the USTRY stays in your wallet${entering ? ' and you can pay with USTRY to finish without swapping again' : ''}.`
+            : 'One wallet confirmation, straight to the series.'}{' '}
+          {CONVERSION.feeAssetLabel === 'XLM' ? 'XLM' : 'Test XLM'} is needed for fees.
         </p>
       </CardContent>
     </Card>

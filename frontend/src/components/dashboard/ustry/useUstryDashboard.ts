@@ -160,7 +160,7 @@ export function useUstryDashboard() {
     try {
       const result = await fn();
       record({ hash: result.hash, label, time: clock });
-      update(id, { kind: 'success', title: label + ' confirmed', hash: result.hash });
+      update(id, { kind: 'success', title: label + ' confirmed', hash: result.hash, message: undefined });
       if (mounted.current) {
         await refresh();
       }
