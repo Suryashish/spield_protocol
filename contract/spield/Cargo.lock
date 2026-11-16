@@ -1640,6 +1640,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spield-ustry-market"
+version = "0.1.0"
+dependencies = [
+ "soroban-ledger-snapshot",
+ "soroban-sdk",
+ "spield-rwa-token",
+ "spield-shared",
+ "spield-ustry-nav",
+ "spield-ustry-series",
+]
+
+[[package]]
 name = "spield-ustry-nav"
 version = "0.1.0"
 dependencies = [

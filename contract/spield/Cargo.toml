@@ -20,6 +20,7 @@ members = [
   "contracts/ustry-oracle",
   "contracts/ustry-nav",
   "contracts/ustry-series",
+  "contracts/ustry-market",
 ]
 
 [workspace.dependencies]
