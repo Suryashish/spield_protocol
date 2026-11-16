@@ -1,10 +1,10 @@
 import { Fragment, type CSSProperties } from 'react';
-import { ArrowLeftRight, Check, Landmark, Package, X, Zap } from 'lucide-react';
+import { ArrowLeftRight, Check, Landmark, Package, Repeat2, X, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { FundRoute as Route, RouteEdge, RouteNodeKind } from '@/lib/ustry-route';
 
 /**
- * The "how your funds move" strip inside the USTRY deposit card.
+ * The "how your funds move" strip inside the USTRY deposit, SR Wrapper and PT/YT trade cards.
  *
  * Nodes are the assets the funds pass through; each connector is one wallet confirmation, with
  * the venue (Stellar DEX or the series contract) sitting on the line as a pill. A packet runs
@@ -28,6 +28,8 @@ function Glyph({ kind }: { kind: RouteNodeKind }) {
       return <Package size={15} strokeWidth={2} />;
     case 'pt':
       return <span className="text-[10px] leading-none font-bold tracking-tight">PT</span>;
+    case 'yt':
+      return <span className="text-[10px] leading-none font-bold tracking-tight">YT</span>;
     case 'ptyt':
       return (
         <span className="flex items-center text-[9px] leading-none font-bold tracking-tight">
@@ -44,6 +46,7 @@ const DISC: Record<RouteNodeKind, string> = {
   ustry: 'border-brand/30 bg-brand/10 text-brand-text',
   receipt: 'border-brand/30 bg-brand/10 text-brand-text',
   pt: 'border-brand/30 bg-brand/10 text-brand-text',
+  yt: 'border-ember/30 bg-ember/10 text-ember-text',
   ptyt: 'border-border bg-card text-foreground',
 };
 
@@ -96,6 +99,8 @@ function Connector({
           <X size={10} />
         ) : dex ? (
           <ArrowLeftRight size={10} />
+        ) : edge.kind === 'market' ? (
+          <Repeat2 size={10} />
         ) : (
           <Zap size={10} />
         )}

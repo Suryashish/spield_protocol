@@ -20,9 +20,9 @@ import {
   type ConversionQuote,
 } from '@/lib/ustry-conversion';
 import { faceFor, quantity, tokensFor, units } from '@/lib/ustry';
-import { fundRoute, type FundAsset } from '@/lib/ustry-route';
+import { fundRoute, swapRoute, type FundAsset } from '@/lib/ustry-route';
 import AmountField from '../sections/AmountField';
-import AssetPicker from './AssetPicker';
+import AssetPicker, { type PickerOption } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
 import IssuerSelect from './IssuerSelect';
 import type { UstryDashboardModel } from './useUstryDashboard';
@@ -51,6 +51,15 @@ const EXIT_MIN_BPS = 9950n;
 /** Direct USTRY deposit minimum face. The factor only falls (the high-water mark only rises), so
  *  the face a deposit mints can only grow after this read; the 0.05% covers rounding. */
 const DIRECT_FACE_BPS = 9995n;
+/** SR Wrapper: what Wrap can deliver, and what Unwrap can spend. */
+const WRAP_TO: PickerOption<'sustry' | 'ustry'>[] = [
+  { id: 'sustry', name: 'sUSTRY', note: 'Receipt, one per USTRY' },
+  { id: 'ustry', name: 'USTRY', note: 'Bought with USDC on the Stellar DEX' },
+];
+const UNWRAP_FROM: PickerOption<'sustry' | 'ustry'>[] = [
+  { id: 'sustry', name: 'sUSTRY', note: 'Withdraw your receipts' },
+  { id: 'ustry', name: 'USTRY', note: 'Sold for USDC on the Stellar DEX' },
+];
 /** How long the finished route stays lit before returning to its preview. */
 const DONE_HOLD_MS = 4500;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -67,6 +76,10 @@ export default function UstryReceiptWrapper({
   // Blend's DepositPanel does for an ended series.
   const [mode, setMode] = useState<Mode>(() => (m.matured ? 'unwrap' : 'wrap'));
   const [asset, setAssetState] = useState<FundAsset>(savedAsset);
+  // SR Wrapper only: what Wrap delivers (sUSTRY receipts, or USTRY itself bought with USDC) and
+  // what Unwrap spends (sUSTRY receipts, or USTRY sold for USDC).
+  const [wrapTo, setWrapTo] = useState<'sustry' | 'ustry'>('sustry');
+  const [unwrapFrom, setUnwrapFrom] = useState<'sustry' | 'ustry'>('sustry');
   const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
   const [amount, setAmount] = useState('');
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
@@ -87,9 +100,22 @@ export default function UstryReceiptWrapper({
   const ustry = swapAsset('USTRY', USTRY_ISSUER);
   const viaUsdc = asset === 'usdc';
   const entering = mode === 'wrap';
+  // A plain USDC ↔ USTRY DEX swap (SR Wrapper only): USDC → USTRY on Wrap, USTRY → USDC on Unwrap.
+  // No series call, so none of the series' deposit rules apply.
+  //
+  // USTRY ↔ USTRY is not a conversion, so "receive USTRY" (Wrap) and "pay with USTRY" (Unwrap)
+  // only take effect while the other side is USDC. The effective choices below are what the
+  // pickers show, the route draws and submit runs — so a stale choice left by the other tab (the
+  // two tabs share `asset`) can never produce an impossible pair.
+  const wrapTarget = viaUsdc ? wrapTo : 'sustry';
+  const unwrapSource = viaUsdc ? unwrapFrom : 'sustry';
+  const swapOnly = product === 'receipt' && (entering ? wrapTarget === 'ustry' : unwrapSource === 'ustry');
   const route = useMemo(
-    () => fundRoute(product, entering ? 'enter' : 'exit', asset, m.matured),
-    [product, entering, asset, m.matured],
+    () =>
+      swapOnly
+        ? swapRoute(entering ? 'buy' : 'sell')
+        : fundRoute(product, entering ? 'enter' : 'exit', asset, m.matured),
+    [swapOnly, product, entering, asset, m.matured],
   );
   const entered = amountOf(amount);
   const factor = m.data?.state.factor ?? 0n;
@@ -133,10 +159,14 @@ export default function UstryReceiptWrapper({
             ? m.data.holding.pt
             : m.data.holding.yt
         : null;
-  const available = entering ? (viaUsdc ? usdcBalance : ustryBalance) : position;
+  const available = entering ? (viaUsdc ? usdcBalance : ustryBalance) : swapOnly ? ustryBalance : position;
   const overBalance = available !== null && entered > available;
   const capExceeded =
-    entering && !!m.data && depositTokens > 0n && m.data.state.receipts + m.data.state.backing + depositTokens > m.data.cap;
+    entering &&
+    !swapOnly &&
+    !!m.data &&
+    depositTokens > 0n &&
+    m.data.state.receipts + m.data.state.backing + depositTokens > m.data.cap;
   const faceTooSmall = product === 'ptyt' && entering && depositTokens > 0n && minimumFace <= 0n;
   const positionLabel = product === 'ptyt' ? (m.matured ? 'PT' : 'PT + YT') : 'sUSTRY';
   const assetLabel = viaUsdc ? 'USDC' : 'USTRY';
@@ -251,6 +281,25 @@ export default function UstryReceiptWrapper({
     }
   }
 
+  // SR Wrapper pickers. Choosing USTRY on one side of a swap-only pair moves the other side to
+  // USDC (and back), so the panel never offers USTRY → USTRY.
+  function pickPay(next: FundAsset) {
+    if (next === 'ustry' && wrapTo === 'ustry') setWrapTo('sustry');
+    reset({ asset: next });
+  }
+  function pickWrapTo(next: 'sustry' | 'ustry') {
+    setWrapTo(next);
+    reset(next === 'ustry' ? { asset: 'usdc' } : {});
+  }
+  function pickUnwrapFrom(next: 'sustry' | 'ustry') {
+    setUnwrapFrom(next);
+    reset(next === 'ustry' ? { asset: 'usdc', amount: '' } : { amount: '' });
+  }
+  function pickReceive(next: FundAsset) {
+    if (next === 'ustry' && unwrapFrom === 'ustry') setUnwrapFrom('sustry');
+    reset({ asset: next });
+  }
+
   async function ensureTrustlines(assets: Asset[]) {
     if (!m.address) return;
     const missing = await missingTrustlines(m.address, assets);
@@ -334,7 +383,18 @@ export default function UstryReceiptWrapper({
     };
     try {
       await ensureTrustlines(viaUsdc ? [usdc, ustry] : [ustry]);
-      if (entering) {
+      if (swapOnly) {
+        // One DEX swap and nothing else: USDC → USTRY (Wrap) or USTRY → USDC (Unwrap).
+        // (A swap always pays or receives USDC, so a reviewed quote is required above.)
+        if (!quote) throw new Error('Waiting for a live quote. Try again in a moment.');
+        const fresh = entering
+          ? await conversionQuote(address, m.activeSeries.id, usdc, ustry, entered, nav)
+          : await conversionQuote(address, m.activeSeries.id, ustry, usdc, entered, nav);
+        if (fresh.output < quote.minimum)
+          throw new Error('The new quote is below your reviewed minimum. Review the new quote before swapping.');
+        begin(0);
+        await convert({ ...fresh, minimum: fresh.minimum > quote.minimum ? fresh.minimum : quote.minimum });
+      } else if (entering) {
         if (m.entryBlocked) throw new Error('USTRY deposits are currently unavailable.');
         const snapshot = m.data;
         let tokens = entered;
@@ -436,9 +496,9 @@ export default function UstryReceiptWrapper({
       ? 'Updating quote…'
       : !m.onCorrectNetwork
         ? 'Switch wallet network'
-        : m.frozen
+        : m.frozen && !swapOnly
           ? 'Frozen: custody shortfall'
-          : entering && m.entryBlocked
+          : entering && !swapOnly && m.entryBlocked
             ? 'Deposits unavailable'
             : exitBlocked
               ? m.data?.cannotSettle
@@ -448,12 +508,17 @@ export default function UstryReceiptWrapper({
                 ? 'Enter an amount'
                 : viaUsdc && !quoteReady
                   ? 'Waiting for live quote'
-                  : entering
+                  : swapOnly
+                    ? entering
+                      ? 'Buy USTRY with USDC'
+                      : 'Sell USTRY for USDC'
+                    : entering
                     ? `${verb} ${assetLabel}`
                     : `${verb} to ${assetLabel}`;
   // A failed USDC leg has a one-click way out when the direct route would work instead.
+  // (Not for a plain swap: its direct alternative would be USTRY → USTRY.)
   const offerDirect =
-    viaUsdc && !busy && !!error && (!entering || (ustryBalance ?? 0n) > 0n);
+    viaUsdc && !swapOnly && !busy && !!error && (!entering || (ustryBalance ?? 0n) > 0n);
   const receiveValue = entering
     ? product === 'ptyt'
       ? estimatedFace > 0n
@@ -469,7 +534,11 @@ export default function UstryReceiptWrapper({
       : expectedPayout > 0n
         ? units(expectedPayout)
         : '';
-  const minimumText = entering
+  const minimumText = swapOnly
+    ? quoteReady
+      ? `${units(quote.minimum)} ${entering ? 'USTRY' : 'USDC'}`
+      : '—'
+    : entering
     ? product === 'ptyt'
       ? minimumFace > 0n
         ? `${units(minimumFace)} PT + ${units(minimumFace)} YT`
@@ -486,7 +555,7 @@ export default function UstryReceiptWrapper({
         : '—';
 
   return (
-    <Card className="h-full rounded-xl">
+    <Card className="h-full rounded-xl" data-testid={product === 'receipt' ? 'ustry-wrapper' : 'ustry-deposit'}>
       <CardHeader>
         <CardTitle className="flex items-center justify-between">
           {product === 'ptyt' ? (
@@ -502,7 +571,7 @@ export default function UstryReceiptWrapper({
             content={
               product === 'ptyt'
                 ? 'Pay with USDC (swapped for USTRY on the Stellar DEX first) or with USTRY directly. The USTRY is split into equal PT (USD face, principal) and YT (yield above the NAV high). Combining burns equal PT + YT and pays USTRY, which you can keep or have sold for USDC.'
-                : 'sUSTRY is an unsplit USTRY receipt. It holds the USTRY itself, so exiting it never needs a live NAV observation. Enter and exit with USDC or USTRY.'
+                : 'sUSTRY is an unsplit USTRY receipt. It holds the USTRY itself, so exiting it never needs a live NAV observation. Enter and exit with USDC or USTRY — or skip the receipt and buy or sell USTRY itself for USDC on the Stellar DEX.'
             }
           />
         </CardTitle>
@@ -513,7 +582,7 @@ export default function UstryReceiptWrapper({
               : m.matured
                 ? 'Burn PT for its USTRY allocation, paid in USTRY or USDC'
                 : 'Burn PT + YT together to exit, paid in USTRY or USDC'
-            : 'Enter with USDC or USTRY for sUSTRY receipts, or withdraw to either.'}
+            : 'Wrap USDC or USTRY into sUSTRY, or buy USTRY with USDC. Unwrap sUSTRY to USTRY or USDC, or sell USTRY for USDC.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -524,7 +593,14 @@ export default function UstryReceiptWrapper({
               type="button"
               aria-pressed={mode === next}
               disabled={busy}
-              onClick={() => reset({ mode: next, amount: '' })}
+              onClick={() => {
+                // Keep the stored choice in line with what the tab will show (see `wrapTarget`).
+                if (!viaUsdc) {
+                  setWrapTo('sustry');
+                  setUnwrapFrom('sustry');
+                }
+                reset({ mode: next, amount: '' });
+              }}
               className={cn(
                 'rounded-md px-2 py-1.5 text-xs font-medium transition',
                 mode === next
@@ -544,9 +620,13 @@ export default function UstryReceiptWrapper({
                     : 'Unwrap'}
               </span>
               <span className="block text-[10px] opacity-70">
-                {next === 'wrap'
-                  ? `USDC / USTRY → ${product === 'ptyt' ? 'PT + YT' : 'sUSTRY'}`
-                  : `${product === 'ptyt' ? (m.matured ? 'PT' : 'PT + YT') : 'sUSTRY'} → USDC / USTRY`}
+                {product === 'ptyt'
+                  ? next === 'wrap'
+                    ? 'USDC / USTRY → PT + YT'
+                    : `${m.matured ? 'PT' : 'PT + YT'} → USDC / USTRY`
+                  : next === 'wrap'
+                    ? 'USDC / USTRY → sUSTRY / USTRY'
+                    : 'sUSTRY / USTRY → USDC / USTRY'}
               </span>
             </button>
           ))}
@@ -576,7 +656,16 @@ export default function UstryReceiptWrapper({
                 value={asset}
                 disabled={busy}
                 balances={{ usdc: usdcBalance, ustry: ustryBalance }}
-                onChange={(next) => reset({ asset: next })}
+                onChange={pickPay}
+              />
+            ) : product === 'receipt' ? (
+              <AssetPicker<'sustry' | 'ustry'>
+                label="Pay with"
+                value={unwrapSource}
+                disabled={busy}
+                balances={{ sustry: m.data?.holding.receipt ?? null, ustry: ustryBalance }}
+                options={UNWRAP_FROM}
+                onChange={pickUnwrapFrom}
               />
             ) : undefined
           }
@@ -611,13 +700,26 @@ export default function UstryReceiptWrapper({
             label="You receive"
             token={entering ? 'sUSTRY' : assetLabel}
             tokenControl={
-              entering ? undefined : (
-                <AssetPicker label="Receive in" value={asset} disabled={busy} onChange={(next) => reset({ asset: next })} />
+              entering ? (
+                <AssetPicker<'sustry' | 'ustry'>
+                  label="Receive in"
+                  value={wrapTarget}
+                  disabled={busy}
+                  balances={{ sustry: m.data?.holding.receipt ?? null, ustry: ustryBalance }}
+                  options={WRAP_TO}
+                  onChange={pickWrapTo}
+                />
+              ) : (
+                <AssetPicker label="Receive in" value={asset} disabled={busy} onChange={pickReceive} />
               )
             }
             value={receiveValue}
             hint={
-              viaUsdc
+              swapOnly
+                ? quoting
+                  ? 'Updating live quote…'
+                  : 'Stellar DEX quote; no receipt, output can change until confirmed'
+                : viaUsdc
                 ? quoting
                   ? 'Updating live quote…'
                   : 'Live exchange quote; output can change until confirmed'
@@ -710,7 +812,11 @@ export default function UstryReceiptWrapper({
         )}
         {capExceeded && <p className="text-xs text-danger-text">This amount exceeds the series&apos; USTRY deposit cap.</p>}
         {faceTooSmall && <p className="text-xs text-danger-text">The PT and YT output is too small. Increase the amount.</p>}
-        {overBalance && <p className="text-xs text-danger-text">Insufficient {entering ? assetLabel : positionLabel} balance.</p>}
+        {overBalance && (
+          <p className="text-xs text-danger-text">
+            Insufficient {entering ? assetLabel : swapOnly ? 'USTRY' : positionLabel} balance.
+          </p>
+        )}
         {error && (
           <div role="alert" className="space-y-2 rounded-lg border border-danger/25 bg-danger/8 p-3 text-xs text-danger-text">
             <p>{error}</p>
@@ -746,8 +852,8 @@ export default function UstryReceiptWrapper({
               overBalance ||
               capExceeded ||
               faceTooSmall ||
-              m.frozen ||
-              (entering && m.entryBlocked) ||
+              (m.frozen && !swapOnly) ||
+              (entering && !swapOnly && m.entryBlocked) ||
               exitBlocked ||
               (product === 'ptyt' && factor <= 0n)
             }
@@ -758,7 +864,9 @@ export default function UstryReceiptWrapper({
           </Button>
         )}
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {viaUsdc
+          {swapOnly
+            ? 'One wallet confirmation: the Stellar DEX swap. The series is not involved.'
+            : viaUsdc
             ? `Two wallet confirmations: the DEX swap and the series ${entering ? 'deposit' : 'payout'}. If the second one fails, the USTRY stays in your wallet${entering ? ' and you can pay with USTRY to finish without swapping again' : ''}.`
             : 'One wallet confirmation, straight to the series.'}{' '}
           {CONVERSION.feeAssetLabel === 'XLM' ? 'XLM' : 'Test XLM'} is needed for fees.

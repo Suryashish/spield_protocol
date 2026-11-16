@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, Layers, Loader2, TrendingUp, Wallet } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -32,7 +32,9 @@ import {
   type TradeKind,
 } from '@/lib/ustry-market';
 import AmountField from '../sections/AmountField';
+import { tradeRoute } from '@/lib/ustry-route';
 import AssetPicker, { type PickerOption } from './AssetPicker';
+import FundRoute, { type RouteProgress } from './FundRoute';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import type { UstryMarketModel } from './useUstryMarket';
 
@@ -141,6 +143,14 @@ export default function UstryTradePanel({
   const [slippageBps, setSlippageBps] = useState<bigint>(DEFAULT_SLIPPAGE_BPS);
   const [result, setResult] = useState<Quote | null>(null);
   const [step, setStep] = useState<string | null>(null);
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
   const [actionError, setActionError] = useState('');
   const [working, setWorking] = useState(false);
 
@@ -175,9 +185,17 @@ export default function UstryTradePanel({
   const getToken = buying ? leg.toUpperCase() : NAME[asset];
   const overBalance = amountValid && payBalance !== null && entered > payBalance;
 
+  // The route strip shows this exact sequence, and the submit flow below runs it step for step.
+  const route = useMemo(() => tradeRoute(side, leg, asset), [side, leg, asset]);
+  const clearProgress = () => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
+  };
+
   function setAsset(next: TradeAsset) {
     setAssetState(next);
     setActionError('');
+    clearProgress();
     try {
       localStorage.setItem(ASSET_KEY, next);
     } catch {
@@ -187,6 +205,7 @@ export default function UstryTradePanel({
   const resetEntry = () => {
     setAmount('');
     setActionError('');
+    clearProgress();
   };
 
   // ---------------------------------------------------------------- quoting
@@ -318,6 +337,14 @@ export default function UstryTradePanel({
     const of = two ? 2 : 1;
     setWorking(true);
     setActionError('');
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    // Drives the route strip: step i of the route is in flight.
+    let current = -1;
+    const begin = (i: number, label: string | null) => {
+      current = i;
+      setStep(label);
+      setProgress({ state: 'running', step: i });
+    };
     try {
       await ensureTrustlines(asset === 'usdc' ? [usdc, ustry] : [ustry]);
       if (buying) {
@@ -328,19 +355,19 @@ export default function UstryTradePanel({
           const usdcIn = mode === 'buyYt' ? reviewed.cost : entered;
           const before = await ustryBalance(wallet);
           const conv = await conversionQuote(wallet, series.id, usdc, ustry, usdcIn, nav);
-          setStep(`1 of ${of}`);
+          begin(0, `1 of ${of}`);
           if (!(await m.run('Swap USDC for USTRY', () => executeConversion(wallet, conv))))
             throw new Error('The USDC swap did not go through. Nothing was traded.');
           spend = await ustryReceived(wallet, before, conv.minimum);
           if (spend < conv.minimum)
             throw new Error('The swap succeeded, but the USTRY is not visible yet. It is in your wallet: refresh, then pay with USTRY.');
         } else if (asset === 'sustry') {
-          setStep(`1 of ${of}`);
+          begin(0, `1 of ${of}`);
           if (!(await m.transact('Withdraw sUSTRY to USTRY', 'withdraw_receipts', spend)))
             throw new Error('The sUSTRY withdrawal did not go through. Nothing was traded.');
         }
         // Final step: the trade itself, sized on the USTRY actually in hand.
-        setStep(two ? `2 of ${of}` : null);
+        begin(two ? 1 : 0, two ? `2 of ${of}` : null);
         const ok =
           mode === 'buyPt'
             ? await m.run('Buy PT with USTRY', async () => {
@@ -363,7 +390,7 @@ export default function UstryTradePanel({
       } else {
         // Step 1: sell PT/YT for USTRY.
         const before = await ustryBalance(wallet);
-        setStep(two ? `1 of ${of}` : null);
+        begin(0, two ? `1 of ${of}` : null);
         const sold = await m.run(`Sell ${leg.toUpperCase()} for USTRY`, async () => {
           const { bound } = await slippageBound(d.market, KIND[mode], entered, wallet, slippageBps);
           return writeTrade(series, wallet, KIND[mode], entered, bound);
@@ -374,7 +401,7 @@ export default function UstryTradePanel({
           const received = await ustryReceived(wallet, before, 1n);
           if (received <= 0n)
             throw new Error('The sale succeeded, but the USTRY is not visible yet. It is in your wallet.');
-          setStep(`2 of ${of}`);
+          begin(1, `2 of ${of}`);
           const ok =
             asset === 'sustry'
               ? await m.transact('Deposit USTRY into sUSTRY', 'deposit', received)
@@ -386,8 +413,11 @@ export default function UstryTradePanel({
         }
       }
       setAmount('');
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : 'The trade could not finish.');
+      setProgress(current >= 0 ? { state: 'failed', step: current } : { state: 'idle' });
     } finally {
       setStep(null);
       setWorking(false);
@@ -530,6 +560,7 @@ export default function UstryTradePanel({
           onChange={(v) => {
             setAmount(v);
             setActionError('');
+            clearProgress();
           }}
           balance={payBalance !== null ? fmtTok(payBalance) : undefined}
           onMax={payBalance !== null && payBalance > 0n ? () => setAmount(units(payBalance)) : undefined}
@@ -629,6 +660,12 @@ export default function UstryTradePanel({
             </p>
           )}
         </div>
+
+        <FundRoute
+          route={route}
+          progress={progress}
+          preview={amountValid && !!quote && !quote.error && quote.out > 0n}
+        />
 
         {overBalance && (
           <p className="text-xs text-destructive">That is more {payToken} than this wallet holds.</p>

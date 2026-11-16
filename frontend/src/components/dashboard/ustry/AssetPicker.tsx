@@ -1,4 +1,4 @@
-import { ChevronDown, Check, Landmark, Layers } from 'lucide-react';
+import { ChevronDown, Check, Landmark, Package } from 'lucide-react';
 import { Select as SelectPrimitive } from 'radix-ui';
 import { SelectContent } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
@@ -28,11 +28,8 @@ function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
       className={cn(
         'grid shrink-0 place-items-center rounded-full border',
         size === 'sm' ? 'size-5' : 'size-7',
-        asset === 'usdc'
-          ? 'border-usdc/30 bg-usdc/10 text-usdc-text'
-          : asset === 'sustry'
-            ? 'border-ember/30 bg-ember/10 text-ember-text'
-            : 'border-brand/30 bg-brand/10 text-brand-text',
+        // USTRY and sUSTRY share the route strip's colour and differ by glyph, as they do there.
+        asset === 'usdc' ? 'border-usdc/30 bg-usdc/10 text-usdc-text' : 'border-brand/30 bg-brand/10 text-brand-text',
       )}
     >
       {asset === 'usdc' ? (
@@ -40,7 +37,8 @@ function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
           $
         </span>
       ) : asset === 'sustry' ? (
-        <Layers size={icon} strokeWidth={2} />
+        // The same receipt glyph the route strip and the wrapper card use for sUSTRY.
+        <Package size={icon} strokeWidth={2} />
       ) : (
         <Landmark size={icon} strokeWidth={2} />
       )}

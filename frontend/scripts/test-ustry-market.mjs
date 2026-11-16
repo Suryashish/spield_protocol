@@ -9,7 +9,7 @@ import { build } from 'vite';
 const temporary = await mkdtemp(join(process.cwd(), '.ustry-market-test-'));
 try {
   const entry = join(temporary, 'entry.ts');
-  await writeFile(entry, `export * from '../src/lib/ustry-market';`);
+  await writeFile(entry, `export * from '../src/lib/ustry-market';export * from '../src/lib/ustry-route';`);
   const out = join(temporary, 'out');
   await build({
     configFile: false,
@@ -115,7 +115,31 @@ try {
   assert.equal(m.ustryToFace(10_000_000n, factor), 10_799_999n);
   assert.equal(m.ustryToFace(5n, 0n), 0n);
 
-  console.log('PASS: proportional adds match the contract to the stroop, every market error is mapped, YT budget solver, split advice, fee, formatting.');
+  // ---- routes: what the "How your funds move" strips draw (and the panels run, edge by edge) ----
+  const shape = (r) => ({ nodes: r.nodes.map((n) => n.label), edges: r.edges.map((e) => `${e.kind}:${e.label}`) });
+  assert.deepEqual(shape(m.swapRoute('buy')), { nodes: ['USDC', 'USTRY'], edges: ['dex:Stellar DEX'] });
+  assert.deepEqual(shape(m.swapRoute('sell')), { nodes: ['USTRY', 'USDC'], edges: ['dex:Stellar DEX'] });
+  const routes = {
+    'buy pt ustry': [['USTRY', 'PT'], ['market:Buy PT']],
+    'buy pt usdc': [['USDC', 'USTRY', 'PT'], ['dex:Stellar DEX', 'market:Buy PT']],
+    'buy yt sustry': [['sUSTRY', 'USTRY', 'YT'], ['series:Withdraw', 'market:Buy YT']],
+    'sell pt ustry': [['PT', 'USTRY'], ['market:Sell PT']],
+    'sell yt usdc': [['YT', 'USTRY', 'USDC'], ['market:Sell YT', 'dex:Stellar DEX']],
+    'sell pt sustry': [['PT', 'USTRY', 'sUSTRY'], ['market:Sell PT', 'series:Deposit']],
+  };
+  for (const [key, [nodes, edges]] of Object.entries(routes)) {
+    const [side, leg, asset] = key.split(' ');
+    assert.deepEqual(shape(m.tradeRoute(side, leg, asset)), { nodes, edges }, key);
+  }
+  // Every two-asset route is exactly one more signature than the direct USTRY one.
+  for (const side of ['buy', 'sell'])
+    for (const leg of ['pt', 'yt']) {
+      assert.equal(m.tradeRoute(side, leg, 'ustry').edges.length, 1);
+      assert.equal(m.tradeRoute(side, leg, 'usdc').edges.length, 2);
+      assert.equal(m.tradeRoute(side, leg, 'sustry').edges.length, 2);
+    }
+
+  console.log('PASS: proportional adds match the contract to the stroop, every market error is mapped, YT budget solver, split advice, fee, trade and swap routes, formatting.');
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

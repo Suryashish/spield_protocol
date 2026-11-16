@@ -39,7 +39,7 @@ const SUBTITLES: Record<string, string> = {
   overview: 'Your portfolio at a glance — wallet USDC, principal, yield and USTRY backing.',
   deposit: 'Deposit USDC or USTRY for PT and YT, or combine your position back into either.',
   v2: 'What your YT has earned — claimable straight to USTRY without giving up the position.',
-  srwrap: 'Wrap USDC or USTRY into sUSTRY receipts, or unwrap back into either.',
+  srwrap: 'Wrap USDC or USTRY into sUSTRY receipts or buy USTRY with USDC; unwrap to USTRY or USDC, or sell USTRY for USDC.',
   markets: 'Convert USDC and USTRY using executable exchange quotes with a minimum output.',
   liquidity: 'Pool and liquidity-position availability for the selected USTRY series.',
   solvency: 'Live USTRY backing against token obligations — and what can interrupt an exit.',
