@@ -18,7 +18,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { address, client, i128, json, keypair, u32 } from './ustry_v2.mjs';
 
@@ -65,7 +64,8 @@ const j = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, '
 const save = () => fs.writeFileSync(journalFile, json(j), { mode: 0o600 });
 
 const wasm = path.join(root, 'target/wasm32v1-none/release/spield_ustry_market.wasm');
-if (!fs.existsSync(wasm)) throw new Error('Build spield_ustry_market first: stellar contract build');
+if (!fs.existsSync(wasm))
+  throw new Error('Build spield_ustry_market first: cargo build --release --target wasm32v1-none -p spield-ustry-market');
 const wasmHash = createHash('sha256').update(fs.readFileSync(wasm)).digest('hex');
 
 // ---------------------------------------------------------------- preflight
@@ -86,20 +86,17 @@ if (treasury.startsWith('G')) {
 }
 
 // ---------------------------------------------------------------- deploy + initialize
-if (!j.market) {
-  const out = execFileSync(
-    'stellar',
-    [
-      'contract', 'deploy', '--wasm', wasm, '--source-account', adminKey,
-      '--rpc-url', p.rpc, '--network-passphrase', p.passphrase, '--',
-      '--admin', admin.publicKey(), '--treasury', treasury,
-    ],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
-  ).trim().split('\n').at(-1);
-  if (!/^C[A-Z2-7]{55}$/.test(out)) throw new Error(`market: unexpected deploy output ${out}`);
-  j.market = out;
+// Deployed with the SDK (no Stellar CLI needed): install the WASM, then instantiate it.
+if (!j.wasmInstalled) {
+  const installed = await c.upload(admin, fs.readFileSync(wasm));
+  if (installed !== wasmHash) throw new Error(`upload: chain hash ${installed} != local ${wasmHash}`);
+  j.wasmInstalled = installed;
   save();
-  console.log(`market: ${out}`);
+}
+if (!j.market) {
+  j.market = await c.create(admin, wasmHash, [address(admin.publicKey()), address(treasury)]);
+  save();
+  console.log(`market: ${j.market}`);
 }
 if (!j.initialized) {
   const r = await c.send(admin, j.market, 'initialize', [

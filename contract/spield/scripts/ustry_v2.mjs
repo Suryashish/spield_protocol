@@ -2,12 +2,14 @@
 // Keys are never in code: a signer is either an S… secret in an environment variable or a named
 // `stellar keys` identity on the operator machine.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   Account,
   Address,
   Contract,
   Keypair,
   Networks,
+  Operation,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -115,6 +117,53 @@ export function client(network) {
     }
     throw new Error(`${method}: ${sent.hash} still unconfirmed — check it before retrying`);
   }
+  /**
+   * Simulate, sign, submit and wait for any host-function operation (upload, create, invoke).
+   * Returns { hash, value }. Never replays an uncertain send.
+   */
+  async function invoke(kp, operation, label = 'operation') {
+    await checkNetwork();
+    const source = await server.getAccount(kp.publicKey());
+    const tx = new TransactionBuilder(source, { fee: '1000', networkPassphrase: p.passphrase })
+      .addOperation(operation)
+      .setTimeout(120)
+      .build();
+    const sim = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`${label}: ${sim.error.split('\n')[0]}`);
+    const ready = rpc.assembleTransaction(tx, sim).build();
+    ready.sign(kp);
+    const sent = await server.sendTransaction(ready);
+    if (!['PENDING', 'DUPLICATE'].includes(sent.status))
+      throw new Error(`${label}: not accepted (${sent.status})`);
+    for (let n = 0; n < 40; n++) {
+      const r = await server.getTransaction(sent.hash);
+      if (r.status === 'SUCCESS')
+        return { hash: sent.hash, value: r.returnValue ? scValToNative(r.returnValue) : null };
+      if (r.status === 'FAILED') throw new Error(`${label}: transaction ${sent.hash} failed`);
+      await sleep(1500);
+    }
+    throw new Error(`${label}: ${sent.hash} still unconfirmed — check it before retrying`);
+  }
+  /** Install WASM bytes (idempotent on chain). Returns the hex hash. */
+  async function upload(kp, wasm) {
+    const r = await invoke(kp, Operation.uploadContractWasm({ wasm }), 'upload');
+    return Buffer.from(r.value).toString('hex');
+  }
+  /** Instantiate `wasmHash` with constructor `args` (ScVals). Returns the C… address. */
+  async function create(kp, wasmHash, args = []) {
+    const r = await invoke(
+      kp,
+      Operation.createCustomContract({
+        address: new Address(kp.publicKey()),
+        wasmHash: Buffer.from(wasmHash, 'hex'),
+        salt: randomBytes(32),
+        constructorArgs: args,
+      }),
+      'create',
+    );
+    if (!/^C[A-Z2-7]{55}$/.test(r.value)) throw new Error(`create: unexpected result ${r.value}`);
+    return r.value;
+  }
   async function ledgerTime() {
     const l = await server.getLatestLedger();
     const tx = await fetch(
@@ -124,5 +173,5 @@ export function client(network) {
     ).then((r) => r.json());
     return Math.floor(Date.parse(tx.closed_at) / 1000);
   }
-  return { server, view, send, ledgerTime, profile: p };
+  return { server, view, send, invoke, upload, create, ledgerTime, profile: p };
 }
