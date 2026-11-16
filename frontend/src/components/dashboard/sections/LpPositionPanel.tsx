@@ -2,7 +2,7 @@ import { AlertTriangle, Droplets, Wallet } from 'lucide-react';
 
 import EmptyState from './EmptyState';
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
@@ -40,7 +40,6 @@ const LpPositionPanel = () => {
         <Empty
           icon={AlertTriangle}
           title="Market not deployed"
-          body="The PT/USDC pool isn't live yet. Once deployed, your liquidity position shows here."
         />
       );
     }
@@ -49,7 +48,6 @@ const LpPositionPanel = () => {
         <Empty
           icon={Wallet}
           title="Connect your wallet"
-          body="Connect Freighter to see the liquidity you've supplied to the pool."
         />
       );
     }
@@ -61,7 +59,6 @@ const LpPositionPanel = () => {
         <Empty
           icon={Droplets}
           title="No liquidity yet"
-          body="Add PT + USDC in the panel to start earning the swap fee on every trade."
         />
       );
     }
@@ -85,14 +82,13 @@ const LpPositionPanel = () => {
             <span className="text-brand-text">PT · {formatAmount(lp!.ptClaim, 2)}</span>
             <span className="text-usdc-text">USDC · {formatUsd(lp!.usdcClaim)}</span>
           </div>
-          <div className="flex h-2.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="flex h-2.5 overflow-hidden rounded-full bg-muted"
+            title={`${ptPctOfPool}% PT / ${100 - ptPctOfPool}% USDC at the live price`}
+          >
             <div className="bg-primary" style={{ width: `${ptPctOfPool}%` }} />
             <div className="bg-usdc" style={{ width: `${100 - ptPctOfPool}%` }} />
           </div>
-          <p className="text-xs text-muted-foreground">
-            Your share of the pool, split {ptPctOfPool}% PT / {100 - ptPctOfPool}% USDC at the live
-            price.
-          </p>
         </div>
 
 
@@ -109,13 +105,10 @@ const LpPositionPanel = () => {
             Your Liquidity
           </span>
           <InfoTooltip
-            title="Minimal Impermanent Loss"
-            content="Hold to maturity and PT marches to par along the time-decay curve, so you get principal + accrued fees back with ~no impermanent loss."
+            title="Your liquidity"
+            content="What your LP shares hold and redeem for right now, split between PT and USDC at the live price. Hold to maturity and PT marches to par along the time-decay curve, so you get principal plus accrued fees back with almost no impermanent loss."
           />
         </CardTitle>
-        <CardDescription>
-          What your LP shares hold and redeem for right now.
-        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">{body()}</CardContent>
     </Card>

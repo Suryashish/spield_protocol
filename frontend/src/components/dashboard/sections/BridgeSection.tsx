@@ -17,8 +17,9 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import {
   Select,
   SelectContent,
@@ -731,10 +732,11 @@ const BridgePanel = ({
         <CardTitle className="flex items-center gap-2">
           <ArrowRightLeft size={16} className="text-brand-text" />
           Bridge to Stellar
+          <InfoTooltip
+            title="Bridge to Stellar"
+            content={`Bring native USDC from a supported source network via Circle CCTP V2. It is burned on the source chain, attested by Circle, and minted to your connected Stellar wallet. The destination is fixed to Stellar ${bridgeEnvironment === 'testnet' ? 'Testnet' : 'Mainnet'}.`}
+          />
         </CardTitle>
-        <CardDescription>
-          Bring native USDC from supported source networks via Circle CCTP V2.
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between rounded-lg border border-brand/20 bg-brand/5 px-3 py-2 text-xs">
@@ -848,7 +850,6 @@ const BridgePanel = ({
               ? formatTokenUnits(estimatedReceiveUnits, 6, 6)
               : ''}
             loading={feeStatus === 'loading'}
-            hint={`Destination is fixed to Stellar ${bridgeEnvironment === 'testnet' ? 'Testnet' : 'Mainnet'}`}
           />
         </div>
 
@@ -874,7 +875,13 @@ const BridgePanel = ({
         </div>
 
         <fieldset className="grid grid-cols-2 gap-2">
-          <legend className="eyebrow mb-2">Transfer speed</legend>
+          <legend className="eyebrow mb-2 flex items-center gap-1.5">
+            Transfer speed
+            <InfoTooltip
+              size={11}
+              content="Standard waits for finalized confirmations on the source chain. Fast settles sooner using Circle's faster attestation; its fee is shown below."
+            />
+          </legend>
           <button
             type="button"
             disabled={standardDisabled}
@@ -883,9 +890,10 @@ const BridgePanel = ({
             className={`rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${activeMode === 'standard' ? 'border-brand/50 bg-brand/10' : 'border-border bg-muted/30 hover:bg-muted'}`}
           >
             <span className="flex items-center gap-1.5 text-xs font-semibold"><CircleGauge size={13} /> Standard</span>
-            <span className="mt-1 block text-[10px] text-muted-foreground">
-              {standardDisabled ? 'Unavailable on Testnet' : 'Finalized confirmations'}
-            </span>
+            {/* Only an unavailable mode needs a second line: it says why the button is dead. */}
+            {standardDisabled && (
+              <span className="mt-1 block text-[10px] text-muted-foreground">Unavailable on Testnet</span>
+            )}
           </button>
           <button
             type="button"
@@ -895,9 +903,9 @@ const BridgePanel = ({
             className={`rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${activeMode === 'fast' ? 'border-brand/50 bg-brand/10' : 'border-border bg-muted/30 hover:bg-muted'}`}
           >
             <span className="flex items-center gap-1.5 text-xs font-semibold"><Zap size={13} /> Fast</span>
-            <span className="mt-1 block text-[10px] text-muted-foreground">
-              {source.fast ? 'Faster attestation' : `Unavailable on ${source.name}`}
-            </span>
+            {!source.fast && (
+              <span className="mt-1 block text-[10px] text-muted-foreground">Unavailable on {source.name}</span>
+            )}
           </button>
         </fieldset>
 
@@ -1132,10 +1140,10 @@ const TransferHistory = ({ transfers, onClear }: { transfers: BridgeTransfer[]; 
       <div className="flex items-center justify-between">
         <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
           <History size={17} className="text-brand-text" /> Recent transfers
+          <InfoTooltip content="Each CCTP burn is tracked through Circle's attestation and the Stellar mint." />
         </h3>
         <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={onClear}>Clear</Button>
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">CCTP burns are tracked through Circle attestation and the Stellar mint.</p>
       <div className="mt-4 space-y-2">{transfers.map((transfer) => <TransferRow key={transfer.hash} transfer={transfer} />)}</div>
     </div>
   );
@@ -1152,17 +1160,12 @@ const BridgeSection = () => {
           <div className="panel rounded-xl p-5">
             <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
               <ShieldCheck size={17} className="text-brand-text" /> Powered by Circle CCTP V2
+              <InfoTooltip
+                title="Circle CCTP V2"
+                content="Native USDC is burned on the source chain, attested by Circle, and minted through the protected Stellar Forwarder. Native USDC end to end, Standard and Fast modes, live Circle fee protection, and the recipient is confirmed before the irreversible burn."
+              />
             </h3>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Native USDC is burned on the source chain, attested by Circle, and minted through the protected Stellar Forwarder.
-            </p>
-            <ul className="mt-4 space-y-2 text-sm text-muted-foreground">
-              <li className="flex items-center gap-2"><div className="size-1 rounded-full bg-primary" /> Native USDC end to end</li>
-              <li className="flex items-center gap-2"><div className="size-1 rounded-full bg-primary" /> Standard and Fast transfer modes</li>
-              <li className="flex items-center gap-2"><div className="size-1 rounded-full bg-primary" /> Live Circle fee protection</li>
-              <li className="flex items-center gap-2"><div className="size-1 rounded-full bg-primary" /> Recipient verified before the irreversible burn</li>
-            </ul>
-            <a href="https://developers.circle.com/cctp/references/stellar" target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline">
+            <a href="https://developers.circle.com/cctp/references/stellar" target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline">
               Circle CCTP on Stellar <ExternalLink size={11} />
             </a>
           </div>

@@ -182,21 +182,29 @@ export const signWithWallet = async (xdr, opts) => {
     }
   }
 
-  /** Picks USDC or USTRY in the amount field's chip ("Pay with" on entry, "Receive in" on exit). */
-  async function choose(asset) {
-    const picker = page.getByRole('combobox', { name: /^(Pay with|Receive in)$/ });
+  /** Switches the card's direction toggle (Deposit / Combine, Wrap / Unwrap). */
+  async function direction(name) {
+    await page.locator('[aria-label="Direction"] button', { hasText: new RegExp(`^${name}`) }).click();
+  }
+
+  /**
+   * Picks USDC or USTRY as the funding side: "Pay with" on entry, "Receive in" on exit. (The SR
+   * Wrapper also has a picker on the other side, sUSTRY or USTRY, which these routes leave on sUSTRY.)
+   */
+  async function choose(asset, entering) {
+    const picker = page.getByRole('combobox', { name: entering ? 'Pay with' : 'Receive in', exact: true });
     if ((await picker.textContent()).includes(asset)) return;
     await picker.click();
     await page.getByRole('option', { name: new RegExp(`^${asset}`) }).click();
-    await page.waitForFunction((a) => document.querySelector('[role="combobox"][aria-label]')?.textContent?.includes(a), asset);
+    for (let i = 0; i < 20 && !(await picker.textContent()).includes(asset); i++) await page.waitForTimeout(250);
   }
 
   /** One user action: choose direction and asset, type the amount, sign, wait for the outcome. */
-  async function act({ title, direction, asset, amount, signatures, check, shot }) {
+  async function act({ title, direction: mode, asset, amount, signatures, check, shot }) {
     log(title);
     const before = await snapshot();
-    await page.getByRole('button', { name: new RegExp(`^${direction}`) }).first().click();
-    await choose(asset);
+    await direction(mode);
+    await choose(asset, /^(Deposit|Wrap)/.test(mode));
     const value = typeof amount === 'function' ? amount(before) : amount;
     await page.getByLabel('You pay').fill(value);
     const submit = page.locator('button.w-full', { hasText: new RegExp(`^(Deposit|Combine|Redeem|Wrap|Unwrap)( to)? ${asset}$`) });
@@ -283,8 +291,8 @@ export const signWithWallet = async (xdr, opts) => {
       assert.equal(a.ustry - b.ustry, app.tokensFor(80000000n, b.factor), 'USTRY paid at the series factor');
     },
   });
-  await page.getByRole('button', { name: /^Deposit\s*USDC \/ USTRY/ }).click();
-  await choose('USTRY');
+  await direction('Deposit');
+  await choose('USTRY', true);
   await page.screenshot({ path: join(shots, 'deposit-ustry.png') });
   await act({
     title: 'Deposit that USTRY directly for PT + YT',
@@ -311,7 +319,10 @@ export const signWithWallet = async (xdr, opts) => {
       assert.equal(a.pt, 0n, 'no PT left');
       assert.equal(a.yt, 0n, 'no YT left');
       assert.equal(a.ustry, b.ustry, 'all paid USTRY was sold');
-      near(a.usdc - b.usdc, 200000000n, 8000000n, 'USDC back for ~20 face');
+      // USD face sells back for about its face in USDC (within the 2% NAV band and slippage),
+      // whatever the account held, so a rerun on a reused account still checks the real amount.
+      const face = b.pt < b.yt ? b.pt : b.yt;
+      near(a.usdc - b.usdc, face, face / 25n, 'USDC back for the face combined');
     },
   });
 
@@ -360,7 +371,8 @@ export const signWithWallet = async (xdr, opts) => {
     check: (b, a) => {
       assert.equal(a.receipt, 0n, 'no receipts left');
       assert.equal(a.ustry, b.ustry, 'all withdrawn USTRY was sold');
-      near(a.usdc - b.usdc, 60000000n, 3000000n, 'USDC back for ~6 USDC of receipts');
+      const worth = app.faceFor(b.receipt, b.factor); // USD value of the receipts at the NAV high
+      near(a.usdc - b.usdc, worth, worth / 25n, 'USDC back for the receipts unwrapped');
     },
   });
   console.log(`PASS: 8 live testnet routes through the UI for ${wallet}. Screenshots: ${shots}`);

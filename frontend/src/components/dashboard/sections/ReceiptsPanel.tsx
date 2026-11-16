@@ -4,7 +4,7 @@ import { Loader2, Lock, ShieldCheck, Sprout, Clock, CheckCircle2, Share2 } from 
 import { cn } from '@/lib/utils';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
@@ -19,7 +19,9 @@ import { VAULT_DEPLOYED } from '@/lib/config';
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
 
 const fmtDate = (unix: number): string =>
+  // UTC, so it matches the series picker's maturity date in every time zone.
   new Date(unix * 1000).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -247,12 +249,9 @@ const ReceiptsPanel = () => {
             <CardTitle>Your fixed-rate receipts</CardTitle>
             <InfoTooltip
               title="Fixed-Rate Receipts"
-              content="Each receipt guarantees your exact locked payout at maturity. Backed 1:1 by PT held in the vault contract, with coupon funded by real Blend yield."
+              content="Each receipt redeems for its exact locked payout once the vault matures, subject to the protocol's risks. Backed 1:1 by PT held in the vault contract, with the coupon funded by real Blend yield. Harvest reinvests the vault's accrued yield into new capacity; anyone can run it."
             />
           </div>
-          <CardDescription>
-            Each receipt redeems for its fixed payout once the vault matures, subject to the risks below.
-          </CardDescription>
           {isConnected && receipts.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums">
               <span className="text-muted-foreground">
@@ -285,11 +284,11 @@ const ReceiptsPanel = () => {
           </p>
         ) : !isConnected ? (
           <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">
-            Connect your wallet to see your receipts.
+            Connect your wallet
           </p>
         ) : receipts.length === 0 ? (
           <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">
-            No fixed-rate deposits yet. Lock a fixed rate to get started.
+            No receipts yet
           </p>
         ) : (
           sorted.map((r) => (

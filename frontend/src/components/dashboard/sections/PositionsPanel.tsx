@@ -159,12 +159,9 @@ const PositionsPanel = () => {
             )}
             <InfoTooltip
               title="Raw PT / YT Positions"
-              content="These are your raw PT/YT positions from depositing above. Fixed Vault deposits appear under Fixed Vault as receipts."
+              content="Your PT and YT from depositing here. Combine or redeem in the Deposit card, claim yield on the Yield page, or sell on Markets. Fixed Vault deposits appear under Fixed Vault as receipts."
             />
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Manage your tranches — claim yield, redeem principal, or exit early.
-          </p>
         </div>
         <Button
           variant="ghost"
@@ -186,7 +183,6 @@ const PositionsPanel = () => {
           <EmptySlot
             icon={Coins}
             title="Connect your wallet"
-            body="Connect Freighter to view and manage your PT/YT positions."
           />
         ) : loading ? (
           <div className="space-y-3">
@@ -198,7 +194,6 @@ const PositionsPanel = () => {
           <EmptySlot
             icon={Layers}
             title="No open positions"
-            body="Deposit USDC to mint your first PT + YT position."
             action={
               VAULT_DEPLOYED ? (
                 <button

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Coins, Loader2, Wallet, Sparkles } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { useWallet } from '@/context/WalletContext';
 import { useTxAction } from '@/lib/useTxAction';
@@ -27,24 +27,12 @@ import {
 
 const fmtTok = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
 
-const Row = ({
-  label,
-  value,
-  hint,
-  info,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  info?: string;
-}) => (
-  <div className="flex items-baseline justify-between gap-3 border-b py-2 last:border-b-0">
-    <div>
-      <div className="flex items-center gap-1.5 text-sm">
-        <span>{label}</span>
-        {info && <InfoTooltip content={info} size={12} />}
-      </div>
-      {hint && <div className="text-[11px] text-muted-foreground">{hint}</div>}
+/** Label and info button on the left, figure on the right. Explanations live in the info button. */
+const Row = ({ label, value, info }: { label: string; value: string; info?: string }) => (
+  <div className="flex items-center justify-between gap-3 border-b py-2.5 last:border-b-0">
+    <div className="flex items-center gap-1.5 text-sm">
+      <span>{label}</span>
+      {info && <InfoTooltip content={info} size={12} />}
     </div>
     <div className="shrink-0 font-medium tabular-nums">{value}</div>
   </div>
@@ -137,53 +125,47 @@ const SrYieldPanel = () => {
           </span>
           <InfoTooltip
             title="Yield & Claiming"
-            content="Claiming accrued yield leaves your YT untouched — your position keeps earning. Selling YT credits earned yield without paying it out, so it stays claimable here."
+            content="What your YT has earned, claimable to USDC in one signature without giving up the position: claiming leaves your YT untouched, so it keeps earning. Selling YT credits earned yield without paying it out, so it stays claimable here."
           />
         </CardTitle>
-        <CardDescription>
-          What your YT has earned — claimable to USDC in one signature, without giving up the
-          position.
-        </CardDescription>
       </CardHeader>
 
       <CardContent className="space-y-4">
         <div className="grid grid-cols-1 gap-x-8 gap-y-1 sm:grid-cols-2">
           <Row
             label="Claimable now"
-            hint={ROUTER_AVAILABLE ? 'net of the protocol fee' : 'paid in SR'}
-            info="Net claimable USDC after protocol yield fees. Claiming does not burn or reduce your YT tokens."
+            info={
+              ROUTER_AVAILABLE
+                ? 'What your YT has earned, net of the protocol yield fee. Claiming does not burn or reduce your YT.'
+                : 'What your YT has earned, paid in SR. Claiming does not burn or reduce your YT.'
+            }
             value={`${formatAmount(netUsdc)} USDC`}
           />
           <Row
             label="YT face held"
-            hint="the notional earning yield for you"
-            info="The principal notional earning floating Blend yield for your wallet."
+            info="The notional earning floating Blend yield for your wallet."
             value={`${fmtTok(fromBaseUnits(ytFace))} YT`}
           />
           <Row
             label="Protocol yield fee"
-            hint={`${(feeBps / 100).toFixed(2)}% of interest`}
-            info="Protocol performance fee applied only to accrued interest, never to principal."
+            info={`${(feeBps / 100).toFixed(2)}% of accrued interest, never of principal.`}
             value={feeUsdc > 0n ? `${formatAmount(feeUsdc)} USDC` : `${(feeBps / 100).toFixed(2)}%`}
           />
           <Row
             label="Already withdrawn"
-            hint="lifetime, in SR"
-            info="Total historical yield claimed by this wallet, measured in SR shares."
+            info="Lifetime yield this wallet has claimed, in SR shares."
             value={fmtTok(fromBaseUnits(portfolio?.withdrawn ?? 0n))}
           />
           {solvency && (
             <Row
               label="Yield index"
-              hint="rises every ledger — this is where yield comes from"
-              info="Blend pool bRate index. As borrow interest accumulates on-chain, this index climbs."
+              info="The Blend pool's bRate index. It rises every ledger as borrow interest accrues on chain; this is where the yield comes from."
               value={fromScalar12(solvency.index).toFixed(8)}
             />
           )}
           {stats && (
             <Row
               label="Accruing until"
-              hint={matured ? 'this series has matured' : 'maturity'}
               info={
                 matured
                   ? 'This series has matured. The yield index is frozen at expiry. All accrued yield remains claimable with no deadline.'

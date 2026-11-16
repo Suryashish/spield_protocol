@@ -8,9 +8,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { TrendingUp, Activity, Info, Percent, Droplets, Clock, AlertTriangle } from 'lucide-react';
+import { TrendingUp, Activity, Percent, Droplets, Clock, AlertTriangle } from 'lucide-react';
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import EmptyState from './EmptyState';
 import { cn } from '@/lib/utils';
 import { useProtocol } from '@/context/ProtocolContext';
@@ -29,8 +30,10 @@ const fmtTime = (unix: number): string =>
     minute: '2-digit',
   });
 
+// UTC, so it matches the series picker's maturity date in every time zone.
 const fmtMaturity = (unix: number): string =>
   new Date(unix * 1000).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -126,10 +129,13 @@ export const MarketChartView = ({
   return (
     <Card className="overflow-hidden rounded-xl">
       <CardHeader>
-        <CardTitle>Market — PT Price &amp; Rate</CardTitle>
-        <CardDescription>
-          Live price discovery on the time-decay curve
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">
+          Market — PT Price &amp; Rate
+          <InfoTooltip
+            title="PT price & implied APY"
+            content={`Live price discovery on the time-decay curve${hasEnough ? `, over ${spanLabel} of observations` : ''}. PT price is the pool mid in ${priceUnit} per PT, drifting toward 1.00 (par) as maturity nears; the discount below par is the fixed yield a buyer locks in. Implied APY is the forward rate the curve prices in, derived from the PT price and the time to maturity.`}
+          />
+        </CardTitle>
         {/* Folded-in stats strip (replaces the old MarketHeader) — a 2×2 / 4-across grid under the
             title so it stays readable in the narrower column beside the trade panel. */}
         <div className="mt-3 grid grid-cols-2 gap-3 well rounded-lg p-3.5 sm:grid-cols-4">
@@ -187,11 +193,6 @@ export const MarketChartView = ({
             className="h-64"
             icon={Activity}
             title="Building price history…"
-            body={
-              series === 'apy'
-                ? 'The implied-APY line fills in as the pool is read over time — keep the dashboard open, or check back later.'
-                : 'The price line fills in from trades and live reads — make a swap, or check back later, to watch it move.'
-            }
           />
         ) : (
           <>
@@ -258,24 +259,6 @@ export const MarketChartView = ({
                 />
               </AreaChart>
             </ResponsiveContainer>
-
-            <div className="mt-3 flex items-start gap-1.5 text-xs text-muted-foreground">
-              <Info size={13} className="mt-0.5 shrink-0" />
-              <span>
-                {series === 'price' ? (
-                  <>
-                    PT price ({priceUnit} per PT) over {spanLabel} of observations — the pool mid, drifting
-                    toward <span className="font-medium text-foreground">1.00 (par)</span> as maturity
-                    nears. The discount below par is the fixed yield a buyer locks in.
-                  </>
-                ) : (
-                  <>
-                    The forward implied APY the curve prices in, over {spanLabel} of observations —
-                    derived from the PT price + time to maturity.
-                  </>
-                )}
-              </span>
-            </div>
           </>
         )}
       </CardContent>
@@ -318,11 +301,7 @@ const MarketChart = () => {
     return (
       <Card className="flex items-start gap-2 well rounded-xl p-4 text-xs text-muted-foreground">
         <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-        <span>
-          The Market AMM isn&apos;t deployed yet. Run{' '}
-          <span className="font-mono">scripts/deploy_testnet.sh</span> and paste the printed market
-          address into <span className="font-mono">config.ts</span>.
-        </span>
+        <span>The market isn&apos;t deployed on this network yet.</span>
       </Card>
     );
   }
