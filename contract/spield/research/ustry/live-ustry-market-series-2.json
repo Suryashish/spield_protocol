@@ -1,0 +1,410 @@
+{
+  "network": "testnet",
+  "mode": "series-2",
+  "startedAt": "2026-11-16T12:34:29.324Z",
+  "contracts": {
+    "series": "CBIY37UHTXL3QJZFRL2QYWSUTCLQCEIK5JFEG4F342SN5T6LLSUWR4FJ",
+    "market": "CC6LKM5HTP6DNRWXUY33WBD7VM6OHJXD3GIHPQWEWB525X6EWADFXWPA",
+    "pt": "CBBDBP64N6UCSD7ML7RC6VLERDK46PMHUBCI4JI5HGVAFEVUH66JDXL4",
+    "yt": "CDUHFLLZ4OOP2RTLER5OGPJGMB7ATD2K7I7Q73C4TKHCTA4BQBAB4QCK",
+    "asset": "CCUGMX7HX6CH6T4XNPALQ7HCVU37RLUNHAYNSAIALTPFHFQVIRIHALBC"
+  },
+  "steps": [
+    {
+      "step": "fund admin",
+      "at": "2026-11-16T12:34:37.726Z",
+      "account": "GDVMAZROHBNEJLHIN6PKHAHLZJGPL6JLCDC52FFIL7YNHUJ4U5RB37RK"
+    },
+    {
+      "step": "fund lp",
+      "at": "2026-11-16T12:34:47.959Z",
+      "account": "GCLYDN6RTUFPXEVV3HGGUBSP3LE5UIZPHH7HYRYLEDPVBPPLXF2ZQZIC"
+    },
+    {
+      "step": "fund trader",
+      "at": "2026-11-16T12:34:59.013Z",
+      "account": "GCVTRBHNDQI7UUR2DEVFODC2TTBXRZ5QJIVKKVSEAM5QLCXWDCB6RI57"
+    },
+    {
+      "step": "fund stranger",
+      "at": "2026-11-16T12:35:06.761Z",
+      "account": "GB5BE5BDIUAB6K7U4YXKCCLN6GT4MDE2R4MNAFBZA2DGJIAYNYCOUQRX"
+    },
+    {
+      "step": "trustline USTRY",
+      "at": "2026-11-16T12:35:11.219Z",
+      "account": "GDVMAZROHBNEJLHIN6PKHAHLZJGPL6JLCDC52FFIL7YNHUJ4U5RB37RK",
+      "hash": "ff9d1fbc0b40cda9eb40aa20df3bfd68d648aee658abb650858d0bfefaab7fc3"
+    },
+    {
+      "step": "trustline USTRY",
+      "at": "2026-11-16T12:35:16.822Z",
+      "account": "GCLYDN6RTUFPXEVV3HGGUBSP3LE5UIZPHH7HYRYLEDPVBPPLXF2ZQZIC",
+      "hash": "588b8ed94d76fe6c134135aff98aced2ec5722049269c1b62820ef30eab73fd8"
+    },
+    {
+      "step": "trustline USTRY",
+      "at": "2026-11-16T12:35:21.219Z",
+      "account": "GCVTRBHNDQI7UUR2DEVFODC2TTBXRZ5QJIVKKVSEAM5QLCXWDCB6RI57",
+      "hash": "9de71a0c8cac31dfa5894f95d120d402fec4320476099d155fe5f1ecde3669fc"
+    },
+    {
+      "step": "buy USTRY with 1500 XLM",
+      "at": "2026-11-16T12:35:26.821Z",
+      "account": "GCLYDN6RTUFPXEVV3HGGUBSP3LE5UIZPHH7HYRYLEDPVBPPLXF2ZQZIC",
+      "hash": "aa0c8e20516a9585d1a33e580e4cfbcbbf0f28db2e29ddae85d37bbd0bc70816",
+      "note": "quoted 973.7148220"
+    },
+    {
+      "step": "buy USTRY with 300 XLM",
+      "at": "2026-11-16T12:35:32.218Z",
+      "account": "GCVTRBHNDQI7UUR2DEVFODC2TTBXRZ5QJIVKKVSEAM5QLCXWDCB6RI57",
+      "hash": "ec2aaaf7a2d69633a761a443df42a09807e6d56a88a561b90c5d7f98944a5602",
+      "note": "quoted 194.7454696"
+    },
+    {
+      "step": "market deployed and verified by deploy_ustry_market.mjs",
+      "at": "2026-11-16T12:36:07.014Z",
+      "market": "CC6LKM5HTP6DNRWXUY33WBD7VM6OHJXD3GIHPQWEWB525X6EWADFXWPA"
+    },
+    {
+      "step": "[A] split 300 USTRY into PT+YT",
+      "at": "2026-11-16T12:36:12.757Z",
+      "hash": "20c006ca1472f12fd7691df9ea112bf4b7b306e7c899d24a9ad25c61a3d932af",
+      "value": "3324749999"
+    },
+    {
+      "step": "[A] add liquidity",
+      "at": "2026-11-16T12:36:17.511Z",
+      "hash": "387afd50639b4f774fd0b1cd20feb106eaabff551bf622c3ebfe28671a8a3195",
+      "value": "3158202602"
+    },
+    {
+      "step": "[A] buy PT with 20 USTRY",
+      "at": "2026-11-16T12:36:31.767Z",
+      "hash": "f6149d9098aeb80e7c20414dffe751347207507247d2d77be150754503e77618",
+      "value": "221894431"
+    },
+    {
+      "step": "[A] sell PT",
+      "at": "2026-11-16T12:36:46.905Z",
+      "hash": "64b210e5cc3e54e5e64ce6b9fe373dcd3ba984f7e9764cfc57dad9d65e4ddbec",
+      "value": "199980803"
+    },
+    {
+      "step": "[A] buy 30 face of YT",
+      "at": "2026-11-16T12:37:07.138Z",
+      "hash": "a40530dfefe9bdeffb0ce3159e0e4551c87edad808ed21d2699a0ff5f359fc85",
+      "value": "334490"
+    },
+    {
+      "step": "[A] claim YT yield",
+      "at": "2026-11-16T12:37:17.347Z",
+      "hash": "407bd9ae42b410e7765111645d07d624a30b6e276461c7af0dc1899b3c025521",
+      "value": "0"
+    },
+    {
+      "step": "[A] sell all YT",
+      "at": "2026-11-16T12:37:27.383Z",
+      "hash": "126411fbe276c843c2597fc0e854a014a65da06be9642b41156870957183a5a5",
+      "value": "305826"
+    },
+    {
+      "step": "[A] buy YT (for the stranger test)",
+      "at": "2026-11-16T12:37:42.388Z",
+      "hash": "60a59bc8e64ce2328011f8da7ee22c37fc2091b556042749f76faafb05ce052d",
+      "value": "109191"
+    },
+    {
+      "step": "[A] admin pauses the market",
+      "at": "2026-11-16T12:37:57.926Z",
+      "hash": "cc4fa38276942868873b687cf3df8fb69e1ae62e56228b18a5b312356007270f",
+      "value": null
+    },
+    {
+      "step": "[A] LP exits 5% while paused",
+      "at": "2026-11-16T12:38:06.970Z",
+      "hash": "1c2f906acfab2f6aaa521f9d940a93bba2e21ef708c204ffc68b8463ac363d3a",
+      "value": "171237445,145495840"
+    },
+    {
+      "step": "[A] admin unpauses",
+      "at": "2026-11-16T12:38:12.620Z",
+      "hash": "9d83fb7e3a99b420dfaf091f541b94baa547934462a115a7f1070266d99d1d0c",
+      "value": null
+    },
+    {
+      "step": "[A] sell the remaining YT",
+      "at": "2026-11-16T12:38:22.823Z",
+      "hash": "2ea421f3c4d1917ff39512c91c7760f42722e137cff724c92617589372d0de4c",
+      "value": "101876"
+    },
+    {
+      "step": "[A second LP] split 5 USTRY into PT+YT",
+      "at": "2026-11-16T12:38:26.734Z",
+      "hash": "77faf27b7f6a257636f29b0171c4fcaf04d6ffb9a5c967bf6ba8d46d4aef2151",
+      "value": "55412499"
+    },
+    {
+      "step": "[A second LP] add liquidity",
+      "at": "2026-11-16T12:38:32.081Z",
+      "hash": "8db969fc923582f28c6f583a39897b95b9ed0e2cbf4b87ff5700a687149de29e",
+      "value": "52720183"
+    },
+    {
+      "step": "[A] second LP exits fully",
+      "at": "2026-11-16T12:38:37.740Z",
+      "hash": "b434a75f68a99386d9995f1b8309c152d6757805a1247c31c157ec21c6bf19e8",
+      "value": "55412498,50159256"
+    }
+  ],
+  "checks": [
+    {
+      "name": "Series 2 NAV is fresh and entry is open",
+      "ok": true,
+      "detail": "last NAV 1794820315"
+    },
+    {
+      "name": "[A] LP shares minted",
+      "ok": true,
+      "detail": "3158202602"
+    },
+    {
+      "name": "pool opened at the configured 3.50% (± 1e-9)",
+      "ok": true,
+      "detail": "34999999994"
+    },
+    {
+      "name": "PT price is below par before maturity",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "yt_entry_open reports the series state",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after seed] pool backed: PT 3324749999 ≥ 3324749999, asset 3000000000 ≥ 3000000000",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after seed] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after seed] series solvent: 3000000016 ≥ 3000000016",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] buy-PT quote is positive",
+      "ok": true,
+      "detail": "221894434"
+    },
+    {
+      "name": "[A] buy PT delivered ≥ 99.5% of quote",
+      "ok": true,
+      "detail": "221894431 vs quote 221894434"
+    },
+    {
+      "name": "[A] buy PT: wallet PT == amount returned",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] buy PT: paid exactly 20 USTRY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after buy PT] pool backed: PT 3102855568 ≥ 3102855568, asset 3199998647 ≥ 3199998647",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after buy PT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after buy PT] series solvent: 3000000016 ≥ 3000000016",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] sell PT credited the returned USTRY",
+      "ok": true,
+      "detail": "199980803"
+    },
+    {
+      "name": "[A] PT round trip lost a little (fee), never gained",
+      "ok": true,
+      "detail": "19197 stroops"
+    },
+    {
+      "name": "[A after sell PT] pool backed: PT 3324749999 ≥ 3324749999, asset 3000016491 ≥ 3000016491",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after sell PT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after sell PT] series solvent: 3000000016 ≥ 3000000016",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] buy-YT quote and face are sane",
+      "ok": true,
+      "detail": "cost 334495, face 300000000"
+    },
+    {
+      "name": "[A] buy YT: received ≥ requested face",
+      "ok": true,
+      "detail": "300000000 ≥ 300000000"
+    },
+    {
+      "name": "[A] buy YT: paid ≤ signed ceiling, rest refunded",
+      "ok": true,
+      "detail": "paid 334490, ceiling 336168"
+    },
+    {
+      "name": "[A after buy YT] pool backed: PT 3624749999 ≥ 3624749999, asset 2729652106 ≥ 2729652106",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after buy YT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after buy YT] series solvent: 3270697061 ≥ 3270697061",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] sell YT credited the returned USTRY",
+      "ok": true,
+      "detail": "305826"
+    },
+    {
+      "name": "[A] sell YT emptied the trader's YT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] YT round trip lost a little (fee + impact), never gained",
+      "ok": true,
+      "detail": "28664 stroops"
+    },
+    {
+      "name": "[A after sell YT] pool backed: PT 3324749999 ≥ 3324749999, asset 3000041494 ≥ 3000041494",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after sell YT] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after sell YT] series solvent: 3000000017 ≥ 3000000017",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] slippage guard refuses (#81 SlippageExceeded)",
+      "ok": true,
+      "detail": "got 81, expected #81"
+    },
+    {
+      "name": "[A] stale deadline refuses (#101)",
+      "ok": true,
+      "detail": "got 101, expected #101"
+    },
+    {
+      "name": "[A] zero amount refuses (#5 InvalidAmount)",
+      "ok": true,
+      "detail": "got 5, expected #5"
+    },
+    {
+      "name": "[A] YT ceiling below cost refuses (#81)",
+      "ok": true,
+      "detail": "got 81, expected #81"
+    },
+    {
+      "name": "[A] a stranger's transaction cannot sell the trader's YT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] a stranger cannot pause the market",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A] paused market refuses trades (#4 Paused)",
+      "ok": true,
+      "detail": "got 4, expected #4"
+    },
+    {
+      "name": "[A] LP exit works while paused",
+      "ok": true,
+      "detail": "171237445,145495840"
+    },
+    {
+      "name": "[A after pause cycle] pool backed: PT 3253512554 ≥ 3253512554, asset 2764421886 ≥ 2764421886",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A after pause cycle] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A after pause cycle] series solvent: 3090232366 ≥ 3090232366",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A second LP] LP shares minted",
+      "ok": true,
+      "detail": "52720183"
+    },
+    {
+      "name": "[A] second LP got both legs back",
+      "ok": true,
+      "detail": "55412498,50159256"
+    },
+    {
+      "name": "[A final] pool backed: PT 3153512554 ≥ 3153512554, asset 2854551748 ≥ 2854551748",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "[A final] no YT stranded in the market",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "[A final] series solvent: 3050000018 ≥ 3050000018",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "finalPool": {
+    "ptReserve": "3153512554",
+    "assetReserve": "2854551748",
+    "impliedApy": "34979428104",
+    "ptPrice": "998837170324"
+  },
+  "finishedAt": "2026-11-16T12:38:44.565Z"
+}
