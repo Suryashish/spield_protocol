@@ -29,6 +29,7 @@ import {
   UstryReceipts,
   UstryYield,
   UstryMarkets,
+  UstryPool,
   UstrySolvency,
   UstryActivity,
   UstryUnavailable,
@@ -44,6 +45,41 @@ const SUBTITLES: Record<string, string> = {
   solvency: 'Live USTRY backing against token obligations — and what can interrupt an exit.',
   activity: 'Your confirmed deposits, claims, transfers and redemptions for this USTRY series.',
 };
+/** Subtitles for series that have a PT/USTRY pool deployed. */
+const MARKET_SUBTITLES: Record<string, string> = {
+  markets: 'Trade PT and YT against USTRY, and convert USDC to fund it.',
+  liquidity: 'Pair PT with USTRY to earn swap fees, PT’s pull to par and NAV growth.',
+};
+function marketExplainer(section: string): ExplainerConfig | null {
+  if (section !== 'markets' && section !== 'liquidity') return null;
+  return {
+    title: section === 'markets' ? 'How PT/YT trading works with USTRY' : 'How USTRY liquidity works',
+    blurb: MARKET_SUBTITLES[section],
+    badge: 'USTRY · PT/USTRY pool',
+    steps: [
+      {
+        icon: Coins,
+        title: '1 · Hold USTRY',
+        body: 'The pool trades PT against USTRY itself. Holding USDC? Convert it on Markets first: a DEX conversion cannot share a transaction with a contract trade, so it is two signatures.',
+      },
+      {
+        icon: TrendingUp,
+        title: '2 · PT fixes a rate, YT goes long NAV growth',
+        body: 'Buying PT locks the implied NAV growth rate to maturity. Buying YT earns the USTRY freed whenever NAV rises above its previous high. YT can only be bought while NAV is fresh and not in a drawdown; PT trades and YT sales work regardless.',
+      },
+      {
+        icon: Layers,
+        title: '3 · Liquidity providers earn three ways',
+        body: 'Swap fees, PT’s pull to par, and NAV growth on the USTRY half. Withdrawals stay open while paused, after maturity and during an oracle outage.',
+      },
+    ],
+    callout: {
+      icon: ShieldCheck,
+      title: 'Dollars are not guaranteed',
+      body: 'PT pays its face in USTRY at the high-water NAV. If NAV falls, PT and the pool’s USTRY are worth less in dollars. If the issuer claws back USTRY from the pool, trading freezes and LPs exit pro-rata from what is held.',
+    },
+  };
+}
 function explainer(section: string, title: string): ExplainerConfig {
   const common: ExplainerConfig = {
     title: `How ${title.toLowerCase()} works with USTRY`,
@@ -140,7 +176,8 @@ export default function UstryDashboard() {
   const segment = location.pathname.split('/').at(-1) ?? 'overview';
   const activeNav = NAV_ITEMS.some((n) => n.id === segment) ? segment : 'overview';
   const nav = navById(activeNav);
-  const subtitle = SUBTITLES[nav.id];
+  const hasMarket = !!model.c.market;
+  const subtitle = (hasMarket && MARKET_SUBTITLES[nav.id]) || SUBTITLES[nav.id];
   useEffect(() => {
     const legacy = searchParams.get('section');
     if (legacy && NAV_ITEMS.some((n) => n.id === legacy)) navigate(`/${legacy}`, { replace: true });
@@ -166,6 +203,8 @@ export default function UstryDashboard() {
       <UstryYield model={model} />
     ) : activeNav === 'markets' ? (
       <UstryMarkets model={model} />
+    ) : activeNav === 'liquidity' && hasMarket ? (
+      <UstryPool model={model} />
     ) : activeNav === 'solvency' ? (
       <UstrySolvency model={model} />
     ) : activeNav === 'activity' ? (
@@ -326,7 +365,7 @@ export default function UstryDashboard() {
           open={helpOpen}
           onOpenChange={setHelpOpen}
           sectionId={nav.id}
-          config={explainer(nav.id, nav.label)}
+          config={(hasMarket && marketExplainer(nav.id)) || explainer(nav.id, nav.label)}
         />
         <InteractiveAppTour />
       </div>

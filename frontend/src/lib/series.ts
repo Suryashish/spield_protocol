@@ -51,6 +51,8 @@ export type UstryContractSet = {
   grace?: number;
   /** v2 only: high-water growth bound, bps per year. */
   maxAprBps?: number;
+  /** v2 only: the `spield-ustry-market` PT/USTRY pool, when one is deployed for this series. */
+  market?: string;
 };
 export type SeriesConfig = {
   source: YieldSource;
@@ -80,6 +82,20 @@ export type SeriesConfig = {
 };
 
 type UstryV2Deployment = UstryContractSet & { network: NetworkKey; label: string };
+
+/**
+ * PT/USTRY markets written by `deploy_ustry_market.mjs` (`ustry-market-<network>-<label>.json`).
+ * Each names the series it is bound to; the registry attaches it to that series by address and
+ * network, so a market can never be shown against a series it does not trade.
+ */
+type UstryMarketDeployment = { network: NetworkKey; label: string; series: string; market: string };
+const USTRY_MARKETS: UstryMarketDeployment[] = Object.values(
+  import.meta.glob<UstryMarketDeployment>('./ustry-market-*.json', { eager: true, import: 'default' }),
+);
+const withMarket = <T extends UstryContractSet>(c: T, network: NetworkKey): T => {
+  const m = USTRY_MARKETS.find((d) => d.network === network && d.series === c.series);
+  return m ? { ...c, market: m.market } : c;
+};
 const shortDate = (expiry: number) =>
   new Date(expiry * 1000).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -105,7 +121,7 @@ const MAINNET_USTRY_SERIES: SeriesConfig[] = Object.values(
     ptCode: 'PT-USTRY',
     description:
       'Tokenized Treasury series on Etherfuse USTRY, priced by the RedStone SEP-40 NAV feed. Only new deposits need a fresh NAV; exits and maturity never wait on the oracle. USD face is not a principal guarantee.',
-    ustry: { ...d, version: 2, network: 'mainnet' },
+    ustry: withMarket({ ...d, version: 2, network: 'mainnet' }, 'mainnet'),
   }));
 
 /**
@@ -119,7 +135,7 @@ export const ALL_SERIES: SeriesConfig[] = [
     maturityDate: new Date(ustrySeries2.expiry * 1000).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' }),
     fixedAprPct: 0, ptCode: 'PT-USTRY',
     description: 'Tokenized Treasury sandbox series on a SEP-40 NAV feed. Only new deposits need a fresh NAV; exits and maturity never wait on the oracle. USD face is not a principal guarantee.',
-    ustry: { ...ustrySeries2, version: 2, network: 'testnet' },
+    ustry: withMarket({ ...ustrySeries2, version: 2, network: 'testnet' }, 'testnet'),
   },
   {
     source: 'ustry', id: 'testnet-ustry-1', name: 'USTRY Series 1', durationLabel: '14 Days', network: 'testnet',

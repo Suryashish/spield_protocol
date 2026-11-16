@@ -220,6 +220,8 @@ export function useUstryDashboard() {
     claimable,
     activity,
     refresh,
+    /** Runs any signed action with the dashboard's toasts, activity log and refresh. */
+    run,
     transact,
     transfer,
     finalize,

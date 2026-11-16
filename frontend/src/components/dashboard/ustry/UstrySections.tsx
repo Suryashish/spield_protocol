@@ -48,6 +48,8 @@ import { CONVERSION } from '@/lib/ustry-conversion';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import UstryConversion from './UstryConversion';
 import UstryReceiptWrapper from './UstryReceiptWrapper';
+import { UstryLiquidity, UstryMarketStats, UstryTradePanel } from './UstryMarketPanels';
+import { useUstryMarket } from './useUstryMarket';
 
 type Props = { model: UstryDashboardModel };
 const date = (timestamp: number) =>
@@ -818,6 +820,16 @@ export function UstryYield({ model: m }: Props) {
   );
 }
 export function UstryMarkets({ model }: Props) {
+  const conversion = (
+    <UstryConversion
+      busyParent={model.busy}
+      nav={model.data?.latest ?? null}
+      onConfirmed={model.onConverted}
+    />
+  );
+  // With a PT/USTRY pool deployed, Markets trades PT and YT beside the USDC conversion that funds
+  // it; without one it is the NAV chart and conversion, exactly as before.
+  if (model.c.market) return <UstryPtYtMarkets model={model} conversion={conversion} />;
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
@@ -825,15 +837,32 @@ export function UstryMarkets({ model }: Props) {
           <UstryNavChart model={model} />
         </div>
         <div className="lg:col-span-4" data-tour="markets-panel">
-          <UstryConversion
-            busyParent={model.busy}
-            nav={model.data?.latest ?? null}
-            onConfirmed={model.onConverted}
-          />
+          {conversion}
         </div>
       </div>
     </div>
   );
+}
+function UstryPtYtMarkets({ model, conversion }: Props & { conversion: ReactNode }) {
+  const market = useUstryMarket(model);
+  return (
+    <div className="space-y-6">
+      <UstryMarketStats model={model} market={market} />
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <UstryTradePanel model={model} market={market} />
+        </div>
+        <div className="lg:col-span-5" data-tour="markets-panel">
+          {conversion}
+        </div>
+      </div>
+      <UstryNavChart model={model} />
+    </div>
+  );
+}
+export function UstryPool({ model }: Props) {
+  const market = useUstryMarket(model);
+  return <UstryLiquidity model={model} market={market} />;
 }
 export function UstrySolvency({ model: m }: Props) {
   const d = m.data;
