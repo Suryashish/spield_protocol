@@ -7,7 +7,7 @@ Work branch: `ustryintegrationv1`. The user explicitly authorized testnet implem
 - The user approved two adjacent selectors: **Yield source** (Blend/USTRY), then **Series / maturity**, filtered by source and network. The user selected this option; do not ask it again. Source-specific series selection should persist and must reset pending inputs/quotes and data when changed.
 - Blend continues using its existing stack. USTRY uses a separate immutable deployment and source client; no global Blend contract override may silently replace a USTRY address.
 - Complete USTRY vertical slice: genuine token balance/custody, direct deposits and atomic deposit/split, transferable receipt/PT/YT tokens, yield claims, pre-maturity recombination, maturity settlement and in-kind token withdrawals, source-specific portfolio/health views and conversion through explicitly quoted SDEX paths.
-- Do not show unsupported USTRY PT AMM, LP or fixed-vault actions as if they existed. Filter/describe capabilities using source metadata. USTRY denomination and payout units must remain separate from USD face; no USD principal guarantee or invented fixed APR.
+- Do not show unsupported USTRY PT AMM, LP or fixed-vault actions as if they existed. Filter/describe capabilities using source metadata. (Since 16 Nov 2026 the PT/YT market and LP pages appear only for a series with a `spield-ustry-market` deployment attached; see [ustry-amm.md](ustry-amm.md).) USTRY denomination and payout units must remain separate from USD face; no USD principal guarantee or invented fixed APR.
 
 ## Contract implementation design
 

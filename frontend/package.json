@@ -13,6 +13,8 @@
     "dev:testnet": "VITE_NETWORK=testnet vite",
     "build:testnet": "VITE_NETWORK=testnet tsc -b && VITE_NETWORK=testnet vite build",
     "test:ustry": "node scripts/test-ustry.mjs",
+    "test:ustry:market": "node scripts/test-ustry-market.mjs",
+    "test:ustry:market:live": "node scripts/test-ustry-market-ui-live.mjs",
     "test:ustry:mainnet": "node scripts/test-ustry-mainnet-readonly.mjs",
     "test:ustry:browser": "node scripts/test-ustry-browser.mjs",
     "test:ustry:routes:live": "node scripts/test-ustry-routes-live.mjs",

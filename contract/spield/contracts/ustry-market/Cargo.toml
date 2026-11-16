@@ -1,0 +1,24 @@
+[package]
+name = "spield-ustry-market"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false
+
+[features]
+# Budget test against the compiled release WASMs (build them first; see src/wasm_budget_test.rs).
+wasm-budget = []
+
+[dependencies]
+soroban-sdk = { workspace = true }
+spield-shared = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+spield-ustry-series = { path = "../ustry-series" }
+spield-ustry-nav = { path = "../ustry-nav" }
+spield-rwa-token = { path = "../rwa-token" }
+soroban-ledger-snapshot = "=25.3.1"

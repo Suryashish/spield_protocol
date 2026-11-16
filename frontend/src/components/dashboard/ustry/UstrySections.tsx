@@ -48,6 +48,10 @@ import { CONVERSION } from '@/lib/ustry-conversion';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import UstryConversion from './UstryConversion';
 import UstryReceiptWrapper from './UstryReceiptWrapper';
+import { UstryLiquidity } from './UstryMarketPanels';
+import UstryMarketChart from './UstryMarketChart';
+import UstryTradePanel from './UstryTradePanel';
+import { useUstryMarket } from './useUstryMarket';
 
 type Props = { model: UstryDashboardModel };
 const date = (timestamp: number) =>
@@ -818,6 +822,10 @@ export function UstryYield({ model: m }: Props) {
   );
 }
 export function UstryMarkets({ model }: Props) {
+  // With a PT/USTRY pool deployed, Markets is laid out exactly as Blend's: the market chart beside
+  // the trade panel, which takes USTRY, USDC or sUSTRY itself. Without one it is the NAV chart and
+  // the USDC conversion, as before.
+  if (model.c.market) return <UstryPtYtMarkets model={model} />;
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
@@ -834,6 +842,25 @@ export function UstryMarkets({ model }: Props) {
       </div>
     </div>
   );
+}
+function UstryPtYtMarkets({ model }: Props) {
+  const market = useUstryMarket(model);
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-8">
+          <UstryMarketChart model={model} market={market} />
+        </div>
+        <div className="lg:col-span-4" data-tour="markets-panel">
+          <UstryTradePanel model={model} market={market} />
+        </div>
+      </div>
+    </div>
+  );
+}
+export function UstryPool({ model }: Props) {
+  const market = useUstryMarket(model);
+  return <UstryLiquidity model={model} market={market} />;
 }
 export function UstrySolvency({ model: m }: Props) {
   const d = m.data;

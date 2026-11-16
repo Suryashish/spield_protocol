@@ -298,8 +298,9 @@ export default function UstryConversion({
           </div>
         </details>
         <p className="text-[11px] text-subtle">
-          This market converts the underlying USTRY asset. A PT trading pool is not deployed for
-          this series.
+          {activeSeries.ustry?.market
+            ? 'This panel converts the underlying USTRY asset. Trade PT and YT with that USTRY on the panel beside it.'
+            : 'This market converts the underlying USTRY asset. A PT trading pool is not deployed for this series.'}
         </p>
       </CardContent>
     </Card>

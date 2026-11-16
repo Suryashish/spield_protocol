@@ -15,11 +15,12 @@ export type FundAsset = 'usdc' | 'ustry';
 export type RouteProduct = 'receipt' | 'ptyt';
 export type RouteDirection = 'enter' | 'exit';
 
-export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'receipt';
+export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'yt' | 'receipt';
 export type RouteNode = { kind: RouteNodeKind; label: string };
 export type RouteEdge = {
-  /** `dex`: the Stellar DEX swap. `series`: the series contract call. */
-  kind: 'dex' | 'series';
+  /** `dex`: the Stellar DEX swap. `series`: the series contract call. `market`: a trade on the
+   *  PT/USTRY market. */
+  kind: 'dex' | 'series' | 'market';
   /** Pill on the connector. `short` is used where the strip is narrow. */
   label: string;
   short: string;
@@ -84,4 +85,54 @@ export function fundRoute(
   return asset === 'usdc'
     ? { nodes: [position, USTRY, USDC], edges: [series, DEX('USTRY', 'USDC')] }
     : { nodes: [position, USTRY], edges: [series] };
+}
+
+/** A plain USDC ↔ USTRY swap on the Stellar DEX: one transaction, no series call. */
+export function swapRoute(direction: 'buy' | 'sell'): FundRoute {
+  return direction === 'buy'
+    ? { nodes: [USDC, USTRY], edges: [DEX('USDC', 'USTRY')] }
+    : { nodes: [USTRY, USDC], edges: [DEX('USTRY', 'USDC')] };
+}
+
+/** What a PT/YT trade is paid with or paid out in (USTRY, USDC or sUSTRY receipts). */
+export type TradeRouteAsset = 'ustry' | 'usdc' | 'sustry';
+const RECEIPT: RouteNode = { kind: 'receipt', label: 'sUSTRY' };
+const WITHDRAW: RouteEdge = {
+  kind: 'series',
+  label: 'Withdraw',
+  short: 'Withdraw',
+  doing: 'Withdrawing sUSTRY to USTRY',
+};
+const DEPOSIT: RouteEdge = {
+  kind: 'series',
+  label: 'Deposit',
+  short: 'Deposit',
+  doing: 'Depositing USTRY as sUSTRY',
+};
+
+/**
+ * How a PT/YT trade on the PT/USTRY market moves the user's funds. The market settles in USTRY,
+ * so USDC adds a DEX swap and sUSTRY a receipt withdrawal before a buy (or after a sale) — each
+ * one more transaction, as the trade panel runs them.
+ */
+export function tradeRoute(side: 'buy' | 'sell', leg: 'pt' | 'yt', asset: TradeRouteAsset): FundRoute {
+  const token: RouteNode = leg === 'pt' ? { kind: 'pt', label: 'PT' } : { kind: 'yt', label: 'YT' };
+  const name = leg.toUpperCase();
+  const market: RouteEdge = {
+    kind: 'market',
+    label: side === 'buy' ? `Buy ${name}` : `Sell ${name}`,
+    short: side === 'buy' ? 'Buy' : 'Sell',
+    doing: side === 'buy' ? `Buying ${name} on the PT/USTRY market` : `Selling ${name} on the PT/USTRY market`,
+  };
+  if (side === 'buy')
+    return asset === 'usdc'
+      ? { nodes: [USDC, USTRY, token], edges: [DEX('USDC', 'USTRY'), market] }
+      : asset === 'sustry'
+        ? { nodes: [RECEIPT, USTRY, token], edges: [WITHDRAW, market] }
+        : { nodes: [USTRY, token], edges: [market] };
+  return asset === 'usdc'
+    ? { nodes: [token, USTRY, USDC], edges: [market, DEX('USTRY', 'USDC')] }
+    : asset === 'sustry'
+      ? { nodes: [token, USTRY, RECEIPT], edges: [market, DEPOSIT] }
+      : { nodes: [token, USTRY], edges: [market] };
 }
