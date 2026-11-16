@@ -12,6 +12,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 
 import { Card } from '@/components/ui/card';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import EmptyState from './EmptyState';
 import { cn } from '@/lib/utils';
 import { useWallet } from '@/context/WalletContext';
@@ -139,7 +140,10 @@ const ActivityFeed = () => {
   return (
     <Card className="gap-0 overflow-hidden rounded-xl py-0">
       <div className="flex items-center justify-between border-b border-border px-5 py-4">
-        <h3 className="font-display text-[15px] font-medium tracking-[-0.015em]">Activity</h3>
+        <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
+          Activity
+          <InfoTooltip content="Your recent deposits, claims and redemptions for this series, read from the chain." />
+        </h3>
       </div>
 
       {loading ? (
@@ -152,11 +156,6 @@ const ActivityFeed = () => {
         <EmptyState
           icon={History}
           title={isConnected && address ? 'No activity yet' : 'Connect your wallet'}
-          body={
-            isConnected && address
-              ? 'Your deposits, claims and redemptions will appear here.'
-              : 'Connect your wallet to see your deposits, claims and redemptions.'
-          }
         />
       ) : (
         <div className="divide-y divide-border">

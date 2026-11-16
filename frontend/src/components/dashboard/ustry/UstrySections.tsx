@@ -84,25 +84,17 @@ export function UstryStats({
   const usdcValue = address && walletBalances?.primary !== null && walletBalances?.primary !== undefined
     ? units(walletBalances.primary)
     : '—';
-  // The main figure is the default conversion USDC; a second testnet asset is noted underneath.
+  // The figure is the default conversion USDC. Every layout keeps its tiles to a label and a
+  // figure; what the captions used to say lives in each tile's info button.
   const [primaryUsdc, secondaryUsdc] = CONVERSION.usdc;
-  const usdcSub = !address
-    ? 'Connect your wallet'
-    : !secondaryUsdc
-      ? primaryUsdc.label
-      : walletBalances?.secondary !== null && walletBalances?.secondary !== undefined
-        ? `${primaryUsdc.short} · ${secondaryUsdc.short}: ${units(walletBalances.secondary)}`
-        : `${primaryUsdc.short} · ${secondaryUsdc.short} balance unavailable`;
-  const usdcInfo = secondaryUsdc
-    ? `${primaryUsdc.short} and ${secondaryUsdc.short} are different Stellar assets. The main figure shows ${primaryUsdc.short}, the asset USTRY trades against; the note shows ${secondaryUsdc.short}, the Blend testnet asset.`
-    : 'Circle USDC in your wallet, the asset USTRY conversion pays and receives.';
+  const usdcInfo = `${primaryUsdc.short} in your wallet. Deposits can pay with it, and exits can pay out in it.${secondaryUsdc ? ` ${secondaryUsdc.short} is a different asset and is not counted here.` : ''}`;
+  const maturityInfo = `${m.matured ? 'Matured on' : 'Matures on'} ${date(activeSeries.expiry)} (UTC). After the maturity observation is recorded, PT redeems for its frozen allocation of USTRY.`;
   if (kind === 'liquidity')
     return (
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatTile
           label="USDC Balance"
           value={usdcValue}
-          sub={usdcSub}
           icon={Wallet2}
           loading={loading && !!address && walletBalances?.primary == null}
           info={usdcInfo}
@@ -110,61 +102,66 @@ export function UstryStats({
         <StatTile
           label="Pool Liquidity"
           value="—"
-          sub="Not configured for this series"
           icon={Droplets}
+          info="No USTRY PT liquidity pool is deployed for this series."
         />
         <StatTile
           label="LP Position"
           value="Unavailable"
-          sub="No deployment for USTRY"
           icon={Layers}
+          info="There is no USTRY LP deployment, so there is no liquidity position to hold."
         />
-        <StatTile
-          label="Maturity"
-          value={days ? `${days}d` : 'Matured'}
-          sub={`Matures ${date(activeSeries.expiry)}`}
-          icon={CalendarClock}
-        />
+        <StatTile label="Maturity" value={days ? `${days}d` : 'Matured'} icon={CalendarClock} info={maturityInfo} />
       </div>
     );
+  // Overview and Deposit keep their tiles to a label and a figure; what the captions said lives
+  // in each tile's info button instead.
+  const deposit = kind === 'deposit';
   return (
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4" data-testid="ustry-stats">
       <StatTile
         label="USDC Balance"
         value={usdcValue}
-        sub={usdcSub}
         icon={Wallet2}
-        tone={kind === 'deposit' ? 'default' : 'usdc'}
+        tone={deposit ? 'default' : 'usdc'}
         loading={loading && !!address && walletBalances?.primary == null}
         info={usdcInfo}
       />
       <StatTile
-        label={kind === 'deposit' ? 'PT Held' : 'Principal Face'}
+        label={deposit ? 'PT Held' : 'Principal Face'}
         value={shown(data?.holding.pt)}
-        sub="USD face · payout in USTRY"
         icon={Layers}
         loading={loading && !data}
-        info="PT face is denominated in USD. It does not guarantee a dollar payout when USTRY NAV falls."
+        info="Your principal token, measured in USD face and paid out in USTRY. It does not guarantee a dollar payout when USTRY NAV falls."
       />
       <StatTile
-        label={kind === 'deposit' ? 'YT Held' : 'Claimable Yield'}
-        value={shown(kind === 'deposit' ? data?.holding.yt : claimable)}
-        sub={kind === 'deposit' ? 'Earns the variable rate' : 'USTRY · ready to claim'}
-        icon={kind === 'deposit' ? Sparkles : TrendingUp}
-        tone={kind !== 'deposit' && claimable > 0n ? 'positive' : 'default'}
+        label={deposit ? 'YT Held' : 'Claimable Yield'}
+        value={shown(deposit ? data?.holding.yt : claimable)}
+        icon={deposit ? Sparkles : TrendingUp}
+        tone={!deposit && claimable > 0n ? 'positive' : 'default'}
         loading={loading && !data}
+        info={
+          deposit
+            ? 'Your yield token. It earns the variable rate: the USTRY freed when NAV rises above its previous high. Claim it on the Yield page.'
+            : 'USTRY your YT has earned so far, ready to claim on the Yield page without giving up your position.'
+        }
       />
       <StatTile
         label="Maturity"
         value={days ? `${days}d` : 'Matured'}
-        sub={`${m.matured ? 'On' : 'Matures'} ${date(activeSeries.expiry)}`}
         icon={CalendarClock}
-        info="After the maturity observation is recorded, PT redeems for its frozen allocation of USTRY."
+        info={maturityInfo}
       />
     </div>
   );
 }
-export function UstryNavChart({ model: m }: Props) {
+/** `compact` (Overview) keeps the card to the title, the figures and the curve; the source and
+ *  the caveat move into the info button. */
+export function UstryNavChart({ model: m, compact = false }: Props & { compact?: boolean }) {
+  const source =
+    m.activeSeries.network === 'mainnet'
+      ? 'USTRY NAV per token · RedStone SEP-40 observations'
+      : 'Issuer sandbox NAV per USTRY · recorded relay observations';
   const samples = (m.data?.history ?? [])
     .filter((p) => p.price > 0n && Number(p.timestamp) <= m.clock / 1000)
     .map((p) => ({ time: Number(p.timestamp), nav: Number(units(p.price, 8)) }));
@@ -176,12 +173,16 @@ export function UstryNavChart({ model: m }: Props) {
     <Card className="overflow-hidden rounded-xl">
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <CardTitle>USTRY NAV</CardTitle>
-          <CardDescription>
-            {m.activeSeries.network === 'mainnet'
-              ? 'USTRY NAV per token · RedStone SEP-40 observations'
-              : 'Issuer sandbox NAV per USTRY · recorded relay observations'}
-          </CardDescription>
+          <CardTitle className="flex items-center gap-2">
+            USTRY NAV
+            {compact && (
+              <InfoTooltip
+                title="USTRY NAV"
+                content={`${source}. NAV can rise or fall: this is the underlying asset price, not a fixed return or your portfolio's performance. The figure on the right is the latest observation.`}
+              />
+            )}
+          </CardTitle>
+          {!compact && <CardDescription>{source}</CardDescription>}
         </div>
         <div className="flex items-stretch gap-3">
           <div className="text-right">
@@ -193,7 +194,7 @@ export function UstryNavChart({ model: m }: Props) {
               {m.data ? `$${units(m.data.latest.price, 8)}` : '—'}{' '}
               <span className="text-xs font-normal text-muted-foreground">/ USTRY</span>
             </div>
-            <div className="eyebrow">Last observation</div>
+            {!compact && <div className="eyebrow">Last observation</div>}
           </div>
           <div className="w-px self-stretch bg-border" />
           <div className="text-right">
@@ -201,7 +202,7 @@ export function UstryNavChart({ model: m }: Props) {
             <div className="num font-display text-[22px] font-medium tracking-[-0.02em] sm:text-[26px]">
               {samples.length}
             </div>
-            <div className="eyebrow">Recorded</div>
+            {!compact && <div className="eyebrow">Recorded</div>}
           </div>
         </div>
       </CardHeader>
@@ -214,9 +215,11 @@ export function UstryNavChart({ model: m }: Props) {
             icon={TrendingUp}
             title={samples.length ? 'Building NAV history…' : 'NAV observations unavailable'}
             body={
-              samples.length
-                ? 'We have one recorded price observation. The curve fills in as the NAV relay records new updates.'
-                : 'Refresh to load the series price history. No historical prices are estimated.'
+              compact
+                ? undefined
+                : samples.length
+                  ? 'We have one recorded price observation. The curve fills in as the NAV relay records new updates.'
+                  : 'Refresh to load the series price history. No historical prices are estimated.'
             }
           />
         ) : (
@@ -267,10 +270,12 @@ export function UstryNavChart({ model: m }: Props) {
                 />
               </AreaChart>
             </ResponsiveContainer>
-            <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
-              NAV can rise or fall. This chart shows the underlying asset price, not a fixed return
-              or your portfolio performance.
-            </p>
+            {!compact && (
+              <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
+                NAV can rise or fall. This chart shows the underlying asset price, not a fixed
+                return or your portfolio performance.
+              </p>
+            )}
           </>
         )}
       </CardContent>
@@ -293,10 +298,13 @@ function UstryPortfolioChart({ model: m }: Props) {
   return (
     <Card className="overflow-hidden rounded-xl">
       <CardHeader>
-        <CardTitle>Portfolio Composition</CardTitle>
-        <CardDescription>
-          Estimated USD value of receipts, principal allocation and earned yield
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">
+          Portfolio Composition
+          <InfoTooltip
+            title="Portfolio composition"
+            content="Estimated USD value of your sUSTRY receipts, PT principal allocation and earned yield, at the last available NAV. Future YT yield is not priced, and nominal PT face and market value can differ."
+          />
+        </CardTitle>
       </CardHeader>
       <CardContent>
         {m.loading && !d ? (
@@ -306,7 +314,6 @@ function UstryPortfolioChart({ model: m }: Props) {
             className="h-64"
             icon={Layers}
             title={m.address ? 'No positions yet' : 'Connect your wallet'}
-            body="Your principal and yield breakdown appears here once you deposit."
           />
         ) : (
           <>
@@ -345,17 +352,15 @@ function UstryPortfolioChart({ model: m }: Props) {
                 />
               </BarChart>
             </ResponsiveContainer>
-            <p className="mt-3 text-[12px] text-muted-foreground">
-              Valued at the last available NAV. Future YT yield is not priced; nominal PT face and
-              market value can differ.
-            </p>
           </>
         )}
       </CardContent>
     </Card>
   );
 }
-export function UstrySolvencyCard({ model: m }: Props) {
+/** `compact` (Overview) moves the description into the info button and drops the read-path
+ *  note, keeping the contract link. */
+export function UstrySolvencyCard({ model: m, compact = false }: Props & { compact?: boolean }) {
   const d = m.data;
   const owed = d ? d.state.receipts + d.state.backing : 0n;
   const covered = !!d && d.custody >= owed;
@@ -396,13 +401,19 @@ export function UstrySolvencyCard({ model: m }: Props) {
                 </h3>
                 <InfoTooltip
                   title="USTRY backing"
-                  content="USTRY custody covers unsplit receipts and PT/YT token allocations. Token coverage does not guarantee dollar principal."
+                  content={
+                    compact
+                      ? 'Live USTRY held by the series against what it owes (unsplit receipts plus PT/YT allocations), read on chain. Measured in USTRY, not dollars, so coverage does not guarantee dollar principal.'
+                      : 'USTRY custody covers unsplit receipts and PT/YT token allocations. Token coverage does not guarantee dollar principal.'
+                  }
                 />
               </div>
-              <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground @md:text-[13px]">
-                Live USTRY custody vs. token obligations, read on-chain. Measured in USTRY, not
-                dollars.
-              </p>
+              {!compact && (
+                <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground @md:text-[13px]">
+                  Live USTRY custody vs. token obligations, read on-chain. Measured in USTRY, not
+                  dollars.
+                </p>
+              )}
             </div>
           </div>
           <div className="shrink-0 @md:text-right">
@@ -465,13 +476,15 @@ export function UstrySolvencyCard({ model: m }: Props) {
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border pt-4">
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Code2 size={13} />
-            Read live from{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
-              {m.data?.version === 2 ? 'status() + balance()' : 'state() + balance()'}
-            </code>
-          </span>
+          {!compact && (
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Code2 size={13} />
+              Read live from{' '}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+                {m.data?.version === 2 ? 'status() + balance()' : 'state() + balance()'}
+              </code>
+            </span>
+          )}
           <a
             className="inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline"
             href={explorerContract(m.c.series)}
@@ -491,13 +504,13 @@ export function UstryOverview({ model }: Props) {
       <div data-tour="overview-stats">
         <UstryStats model={model} />
       </div>
-      <UstryNavChart model={model} />
+      <UstryNavChart model={model} compact />
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <div className="lg:col-span-8">
           <UstryPortfolioChart model={model} />
         </div>
         <div className="lg:col-span-4">
-          <UstrySolvencyCard model={model} />
+          <UstrySolvencyCard model={model} compact />
         </div>
       </div>
     </div>
@@ -592,7 +605,13 @@ function EmptySlot(props: React.ComponentProps<typeof EmptyState>) {
   );
 }
 /** Same shell as the Blend PositionsPanel: ruled header, refresh, scrollable body. */
-export function UstryPositions({ model: m, receipt = false }: Props & { receipt?: boolean }) {
+/** `compact` (the Deposit page) keeps the panel to its data; the description moves into the info
+ *  button and the empty states drop their explanations. */
+export function UstryPositions({
+  model: m,
+  receipt = false,
+  compact = false,
+}: Props & { receipt?: boolean; compact?: boolean }) {
   const d = m.data;
   const hasPosition =
     !!d && (d.holding.pt > 0n || d.holding.yt > 0n || d.holding.receipt > 0n || m.claimable > 0n);
@@ -606,14 +625,22 @@ export function UstryPositions({ model: m, receipt = false }: Props & { receipt?
             </h3>
             <InfoTooltip
               title={receipt ? 'sUSTRY receipts' : 'PT / YT positions'}
-              content="PT and YT are measured in USD face; sUSTRY receipts are measured in USTRY units. Payouts are in USTRY, whose NAV can fall."
+              content={
+                compact
+                  ? receipt
+                    ? 'Your sUSTRY receipts and PT/YT for this series. sUSTRY is measured in USTRY units; PT and YT in USD face. Payouts are in USTRY, whose NAV can fall. Unwrap in the wrapper card, or transfer below.'
+                    : 'Your PT, YT and sUSTRY for this series. PT and YT are measured in USD face; sUSTRY in USTRY units. Payouts are in USTRY, whose NAV can fall. Combine in the Deposit card, claim yield on the Yield page, or transfer below.'
+                  : 'PT and YT are measured in USD face; sUSTRY receipts are measured in USTRY units. Payouts are in USTRY, whose NAV can fall.'
+              }
             />
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {receipt
-              ? 'Unsplit receipts and PT/YT balances for this series.'
-              : 'Manage your tranches — claim yield, combine, or transfer.'}
-          </p>
+          {!compact && (
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {receipt
+                ? 'Unsplit receipts and PT/YT balances for this series.'
+                : 'Manage your tranches — claim yield, combine, or transfer.'}
+            </p>
+          )}
         </div>
         <Button
           variant="ghost"
@@ -631,7 +658,7 @@ export function UstryPositions({ model: m, receipt = false }: Props & { receipt?
           <EmptySlot
             icon={Coins}
             title="Connect your wallet"
-            body="Connect your wallet to view and manage your PT/YT and sUSTRY balances."
+            body={compact ? undefined : 'Connect your wallet to view and manage your PT/YT and sUSTRY balances.'}
           />
         ) : m.loading && !d ? (
           <div className="space-y-3">
@@ -644,9 +671,11 @@ export function UstryPositions({ model: m, receipt = false }: Props & { receipt?
             icon={Layers}
             title="No open positions"
             body={
-              receipt
-                ? 'Wrap USDC or USTRY to receive your first sUSTRY receipt.'
-                : 'Deposit USDC or USTRY to mint your first PT + YT position.'
+              compact
+                ? undefined
+                : receipt
+                  ? 'Wrap USDC or USTRY to receive your first sUSTRY receipt.'
+                  : 'Deposit USDC or USTRY to mint your first PT + YT position.'
             }
           />
         ) : (
@@ -657,7 +686,9 @@ export function UstryPositions({ model: m, receipt = false }: Props & { receipt?
               </div>
               <div>
                 <p className="text-[13.5px] font-medium">Your {m.activeSeries.name} position</p>
-                <p className="text-xs text-muted-foreground">Matures {date(m.activeSeries.expiry)}</p>
+                {!compact && (
+                  <p className="text-xs text-muted-foreground">Matures {date(m.activeSeries.expiry)}</p>
+                )}
               </div>
             </div>
             <div className="mt-4 grid grid-cols-3 gap-3 text-center">
@@ -693,10 +724,10 @@ export function UstryDeposit({ model }: Props) {
       <UstryStats model={model} kind="deposit" />
       <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
         <div className="lg:col-span-5" data-tour="deposit-panel">
-          <UstryReceiptWrapper model={model} product="ptyt" />
+          <UstryReceiptWrapper model={model} product="ptyt" compact />
         </div>
         <div className="lg:col-span-7">
-          <UstryPositions model={model} />
+          <UstryPositions model={model} compact />
         </div>
       </div>
     </div>
@@ -706,24 +737,21 @@ export function UstryReceipts({ model }: Props) {
   return (
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12" data-tour="srwrap-panel">
       <div className="lg:col-span-5">
-        <UstryReceiptWrapper model={model} />
+        <UstryReceiptWrapper model={model} compact />
       </div>
       <div className="lg:col-span-7">
-        <UstryPositions model={model} receipt />
+        <UstryPositions model={model} receipt compact />
       </div>
     </div>
   );
 }
-/** SrYieldPanel's row: label, tooltip and hint on the left, figure on the right. */
-function YieldRow({ label, value, hint, info }: { label: string; value: string; hint: string; info: string }) {
+/** SrYieldPanel's row: label and info button on the left, figure on the right. */
+function YieldRow({ label, value, info }: { label: string; value: string; info: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b py-2 last:border-b-0">
-      <div>
-        <div className="flex items-center gap-1.5 text-sm">
-          <span>{label}</span>
-          <InfoTooltip content={info} size={12} />
-        </div>
-        <div className="text-[11px] text-muted-foreground">{hint}</div>
+    <div className="flex items-center justify-between gap-3 border-b py-2.5 last:border-b-0">
+      <div className="flex items-center gap-1.5 text-sm">
+        <span>{label}</span>
+        <InfoTooltip content={info} size={12} />
       </div>
       <div className="shrink-0 font-medium tabular-nums">{value}</div>
     </div>
@@ -735,28 +763,24 @@ export function UstryYield({ model: m }: Props) {
     [
       'Claimable now',
       `${m.address && d ? units(m.claimable) : '0'} USTRY`,
-      'paid without burning YT',
-      'Earned USTRY claimable now. Claiming does not burn or reduce your YT tokens.',
+      'USTRY your YT has earned and you can claim now. Claiming does not burn or reduce your YT.',
     ],
     [
       'YT face held',
       `${m.address && d ? units(d.holding.yt) : '0'} YT`,
-      'the notional earning yield for you',
-      'USD face of YT earning USTRY yield for your wallet.',
+      'The USD face of YT earning USTRY yield for your wallet.',
     ],
     [
       'High-water NAV',
       d ? `$${units(d.state.high_water, 8)}` : '—',
-      'new yield accrues above this level',
-      'YT earns only when USTRY NAV rises above its previous high. A recovery below it earns nothing new.',
+      'New yield accrues only above this level: YT earns when USTRY NAV rises above its previous high, and a recovery below it earns nothing new.',
     ],
     [
       'Accruing until',
       m.matured ? 'matured' : `${Math.max(0, Math.ceil((m.activeSeries.expiry - m.clock / 1000) / 86400))} days`,
-      m.matured ? 'this series has matured' : 'maturity',
       m.matured
         ? 'This series has matured. Accrued yield remains claimable with no deadline.'
-        : 'Yield continues to accrue until the series reaches maturity.',
+        : `Yield keeps accruing until maturity on ${date(m.activeSeries.expiry)} (UTC).`,
     ],
   ] as const;
   return (
@@ -770,17 +794,14 @@ export function UstryYield({ model: m }: Props) {
             </span>
             <InfoTooltip
               title="Yield & claiming"
-              content="USTRY paid by this claim leaves YT balances unchanged. A recovery below the previous NAV high earns no new yield."
+              content="What your YT has earned, claimable to USTRY without giving up the position: claiming leaves your YT balance unchanged. A recovery below the previous NAV high earns no new yield."
             />
           </CardTitle>
-          <CardDescription>
-            What your YT has earned — claimable to USTRY without giving up the position.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 gap-x-8 gap-y-1 sm:grid-cols-2">
-            {rows.map(([label, value, hint, info]) => (
-              <YieldRow key={label} label={label} value={value} hint={hint} info={info} />
+            {rows.map(([label, value, info]) => (
+              <YieldRow key={label} label={label} value={value} info={info} />
             ))}
           </div>
           <Button
@@ -822,7 +843,7 @@ export function UstryMarkets({ model }: Props) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          <UstryNavChart model={model} />
+          <UstryNavChart model={model} compact />
         </div>
         <div className="lg:col-span-4" data-tour="markets-panel">
           <UstryConversion
@@ -1013,14 +1034,13 @@ export function UstryActivity({ model: m }: Props) {
   return (
     <Card className="gap-0 overflow-hidden rounded-xl py-0">
       <div className="flex items-center justify-between border-b border-border px-5 py-4">
-        <h3 className="font-display text-[15px] font-medium tracking-[-0.015em]">Activity</h3>
+        <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
+          Activity
+          <InfoTooltip content="Your confirmed USTRY deposits, claims, transfers and redemptions for this series. The list is kept on this device, so another browser shows its own." />
+        </h3>
       </div>
       {!m.address || !m.activity.length ? (
-        <EmptyState
-          icon={History}
-          title={m.address ? 'No activity yet' : 'Connect your wallet'}
-          body="Your confirmed deposits, claims, transfers and redemptions on this device appear here."
-        />
+        <EmptyState icon={History} title={m.address ? 'No activity yet' : 'Connect your wallet'} />
       ) : (
         <div className="divide-y divide-border">
           {m.activity.map((a) => (
@@ -1066,15 +1086,16 @@ export function UstryUnavailable({ model: m }: Props) {
         <div className="lg:col-span-5">
           <Card className="h-full">
             <CardHeader>
-              <CardTitle>Provide Liquidity</CardTitle>
-              <CardDescription>No USTRY PT liquidity pool is deployed for this series.</CardDescription>
+              <CardTitle className="flex items-center gap-2">
+                Provide Liquidity
+                <InfoTooltip
+                  title="No USTRY pool"
+                  content="No USTRY PT liquidity pool is deployed for this series. Existing USTRY can be converted to USDC on Markets; that conversion does not trade PT or create LP tokens."
+                />
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <EmptyState
-                icon={Droplets}
-                title="Unavailable for USTRY"
-                body="Existing USTRY can be converted to USDC on Markets. That conversion does not trade PT or create LP tokens."
-              />
+              <EmptyState icon={Droplets} title="Unavailable for USTRY" />
               <Button className="w-full" disabled>
                 Provide Liquidity unavailable
               </Button>
@@ -1084,14 +1105,18 @@ export function UstryUnavailable({ model: m }: Props) {
         <div className="lg:col-span-7">
           <Card className="h-full">
             <CardHeader>
-              <CardTitle>Your liquidity position</CardTitle>
-              <CardDescription>Available actions for the selected USTRY series</CardDescription>
+              <CardTitle className="flex items-center gap-2">
+                Your liquidity position
+                <InfoTooltip
+                  title="No USTRY LP deployment"
+                  content="There is no USTRY liquidity position to hold. Your USTRY receipt, PT and YT balances remain on the SR Wrapper and Deposit pages."
+                />
+              </CardTitle>
             </CardHeader>
             <CardContent>
               <EmptyState
                 icon={Package}
                 title="No USTRY LP deployment"
-                body="Your USTRY receipt, PT and YT balances remain available on their respective pages."
                 action={
                   <Button variant="outline" onClick={() => navigate('/markets')}>
                     Go to Markets

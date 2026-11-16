@@ -11,7 +11,9 @@ const maturityLabel = (maturity: number | null): { value: string; sub: string } 
   if (!maturity) return { value: '—', sub: 'Maturity not set' };
   const now = Math.floor(Date.now() / 1000);
   const days = Math.ceil((maturity - now) / 86400);
+  // UTC, so it matches the series picker's maturity date in every time zone.
   const date = new Date(maturity * 1000).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -39,37 +41,34 @@ const DepositStatsStrip = () => {
 
   return (
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      {/* Label and figure only; what each tile means lives in its info button. */}
       <StatTile
         label="USDC Balance"
         value={isConnected ? formatUsd(balances.usdc) : '—'}
-        sub={isConnected ? 'Available to deposit' : 'Connect your wallet'}
         icon={Wallet2}
         loading={loading}
-        info="USDC in your connected Stellar wallet available to mint or deposit."
+        info="USDC in your connected Stellar wallet, available to deposit."
       />
       <StatTile
         label="PT Held"
         value={isConnected ? formatAmount(balances.pt) : '—'}
-        sub="Redeems 1:1 at maturity"
         icon={Layers}
         loading={loading}
-        info="Principal Tokens held by your wallet. Each PT redeems 1:1 for USDC at maturity."
+        info="Your principal tokens. Each PT redeems 1:1 for USDC at maturity."
       />
       <StatTile
         label="YT Held"
         value={isConnected ? formatAmount(balances.yt) : '—'}
-        sub="Earns the variable rate"
         icon={Sparkles}
         loading={loading}
-        info="Yield Tokens held by your wallet, collecting 100% of variable Blend lending interest."
+        info="Your yield tokens. They earn the variable rate: 100% of the Blend lending interest on their face, claimable on the Yield page."
       />
       <StatTile
         label="Maturity"
         value={mat.value}
-        sub={mat.sub}
         icon={CalendarClock}
         loading={loading}
-        info="Maturity date for this active series, at which point PT redeems at par."
+        info={`${mat.sub} (UTC). From then, PT redeems at par.`}
       />
     </div>
   );

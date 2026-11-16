@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, Loader2, Wallet, AlertTriangle, ShieldCheck, Lock, Coins, ArrowRight } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from './AmountField';
 import { useWallet } from '@/context/WalletContext';
@@ -19,7 +19,9 @@ import { NETWORK, VAULT_DEPLOYED } from '@/lib/config';
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
 
 const fmtMaturity = (unix: number): string =>
+  // UTC, so it matches the series picker's maturity date in every time zone.
   new Date(unix * 1000).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -155,22 +157,19 @@ const VaultPanel = () => {
             Fixed-Rate Vault
           </span>
           <InfoTooltip
-            title="Zero Setup Required"
-            content="No setup needed. The vault holds the principal tokens backing your payout itself, so your wallet needs no trustlines — deposit and your rate is locked."
+            title="Fixed-Rate Vault"
+            content="Deposit USDC and lock a fixed rate until maturity, backed 1:1 by PT. Your payout is your principal plus a fixed coupon, redeemable from your receipts once the vault matures. No setup needed: the vault holds the principal tokens itself, so your wallet needs no trustlines."
           />
         </CardTitle>
-        <CardDescription>
-          Deposit USDC and lock a fixed rate until maturity — backed 1:1 by PT.
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {matured && (
           <div className="rounded-xl border border-ember/30 bg-ember/8 p-3 text-xs text-foreground flex items-start gap-2.5">
             <AlertTriangle size={15} className="mt-0.5 shrink-0 text-ember-text" />
             <div>
-              <p className="font-semibold text-ember-text">{activeSeries.name} Vault is Matured</p>
+              <p className="font-semibold text-ember-text">{activeSeries.name} vault has matured</p>
               <p className="mt-0.5 text-ink-muted leading-relaxed">
-                This vault reached maturity on {activeSeries.maturityDate}. New deposits are closed. If you have an open receipt, you can redeem your payout in full in the Open Receipts section.
+                Deposits are closed. Redeem open receipts in full from your receipts.
               </p>
             </div>
           </div>
@@ -202,11 +201,7 @@ const VaultPanel = () => {
           token="USDC"
           value={amountValid && liveQuote ? formatAmount(payout) : ''}
           loading={quoting}
-          hint={
-            amountValid && liveQuote
-              ? `+ ${formatAmount(coupon)} fixed coupon`
-              : 'principal + fixed coupon'
-          }
+          hint={amountValid && liveQuote ? `+ ${formatAmount(coupon)} fixed coupon` : undefined}
           hintTone="brand"
         />
 
@@ -231,32 +226,21 @@ const VaultPanel = () => {
         {!VAULT_DEPLOYED && (
           <div className="flex items-start gap-2 well rounded-lg p-2.5 text-xs text-muted-foreground">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span>
-              The Fixed-Rate Vault isn&apos;t deployed yet. Run{' '}
-              <span className="font-mono">scripts/deploy_testnet.sh</span> and paste the printed
-              vault address into <span className="font-mono">config.ts</span>.
-            </span>
+            <span>The Fixed-Rate Vault isn&apos;t deployed on this network yet.</span>
           </div>
         )}
 
         {noCapacity && (
           <div className="flex items-start gap-2 rounded-lg border border-ember/30 bg-ember/10 p-2.5 text-xs text-ember-text">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span>
-              This vault has no spare capacity to back a coupon, so it isn&apos;t accepting deposits
-              yet. Its fixed rate is funded from PT inventory the vault already holds — an operator
-              has to seed that before the first deposit.
-            </span>
+            <span>Not accepting deposits yet: the vault has no spare capacity to back a coupon.</span>
           </div>
         )}
 
         {overCapacity && (
           <div className="flex items-start gap-2 rounded-lg border border-ember/30 bg-ember/10 p-2.5 text-xs text-ember-text">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span>
-              This deposit&apos;s coupon exceeds the vault&apos;s current spare PT capacity. Try a
-              smaller amount, or harvest/seed the vault to widen capacity.
-            </span>
+            <span>The vault can&apos;t back this much coupon right now. Try a smaller amount.</span>
           </div>
         )}
 
@@ -294,8 +278,7 @@ const VaultPanel = () => {
           <span className="flex min-w-0 items-start gap-2 text-muted-foreground">
             <Coins size={13} className="mt-px shrink-0 text-ember-text" />
             <span>
-              Want the raw <span className="font-medium text-foreground">PT + YT tokens</span> and
-              variable yield instead?
+              Prefer <span className="font-medium text-foreground">PT + YT</span> and variable yield?
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-1 font-medium text-brand-text">

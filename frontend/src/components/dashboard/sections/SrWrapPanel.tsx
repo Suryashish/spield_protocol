@@ -140,16 +140,14 @@ const SrWrapPanel = () => {
         <CardTitle className="flex items-center justify-between">
           <span className="flex items-center gap-2">
             <Package className="h-4 w-4" aria-hidden />
-            SR Wrapper — hold the yield-bearing dollar
+            SR Wrapper
           </span>
           <InfoTooltip
-            title="SR Share Token"
-            content="SR is a share, not a receipt — your balance stays flat and the redemption rate climbs. You do not need this to trade PT or YT; those wrap for you in one transaction. Come here to hold SR itself."
+            title="SR, the yield-bearing dollar"
+            content="SR is a share, not a receipt: your balance stays flat while its USDC rate only ever rises. You do not need it to trade PT or YT, which wrap for you in one transaction; come here to hold SR itself. Unwrapping has no maturity gate and stays open even if deposits are paused."
           />
         </CardTitle>
-        <CardDescription>
-          1 SR = {rateNum.toFixed(6)} USDC · the rate only ever rises
-        </CardDescription>
+        <CardDescription>1 SR = {rateNum.toFixed(6)} USDC</CardDescription>
       </CardHeader>
 
       <CardContent className="flex flex-1 flex-col gap-4">
@@ -171,9 +169,6 @@ const SrWrapPanel = () => {
               )}
             >
               <span className="block capitalize">{m}</span>
-              <span className="block text-[10px] opacity-70">
-                {m === 'wrap' ? 'USDC → SR' : 'SR → USDC'}
-              </span>
             </button>
           ))}
         </div>
@@ -199,22 +194,11 @@ const SrWrapPanel = () => {
               {amountValid ? fmtTok(fromBaseUnits(preview)) : '—'}
             </span>
           </div>
-          {mode === 'wrap' && amountValid && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Worth {fmtTok(parsed)} USDC today, and more every ledger after that.
-            </p>
-          )}
-          {mode === 'unwrap' && !crunched && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              No maturity gate — unwrapping stays open even if deposits are paused.
-            </p>
-          )}
           {crunched && (
             <p className="mt-2 text-xs text-amber-500">
-              The lending pool cannot pay that much right now — borrowers have drawn down its
-              supply. This will withdraw about{' '}
-              {fmtTok(fromBaseUnits(srToUsdc(maxRedeemable ?? 0n, rate)))} USDC and leave the rest of
-              your position intact, claimable as liquidity returns.
+              The lending pool can&apos;t pay all of that right now. This withdraws about{' '}
+              {fmtTok(fromBaseUnits(srToUsdc(maxRedeemable ?? 0n, rate)))} USDC; the rest stays in
+              your position, claimable as liquidity returns.
             </p>
           )}
         </div>

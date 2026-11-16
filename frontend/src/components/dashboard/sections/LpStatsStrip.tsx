@@ -35,40 +35,37 @@ const LpStatsStrip = () => {
 
   return (
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      {/* Label and figure only; what each tile means lives in its info button. */}
       <StatTile
         label="Pool TVL"
         value={MARKET_DEPLOYED && hasLiquidity ? formatUsd(usdFromHuman(tvl)) : '—'}
-        sub="PT + USDC reserves"
         tone="usdc"
         icon={Droplets}
         loading={loading}
-        info="Combined value of PT and USDC reserves deposited into the automated market maker pool."
+        info="Combined value of the PT and USDC reserves in the AMM pool."
       />
       <StatTile
         label="Swap Fee"
         value={MARKET_DEPLOYED && m && m.feeBps > 0 ? `${m.feeBps.toFixed(2)} bps` : '—'}
-        sub="LPs keep 80% · shrinks toward expiry"
         icon={Percent}
         loading={loading}
-        info="Current dynamic swap fee rate. Liquidity providers receive 80% of all generated fees."
+        info="The current dynamic swap fee. Liquidity providers keep 80% of it, and it shrinks toward expiry."
       />
       <StatTile
         label="Your Liquidity"
         value={isConnected && hasPosition ? formatUsd(usdFromHuman(yourValue)) : '—'}
-        sub={isConnected ? (hasPosition ? 'Value of your shares' : 'No position yet') : 'Connect your wallet'}
         tone={isConnected && hasPosition ? 'positive' : 'default'}
         icon={Wallet2}
         loading={loading}
-        info="Current estimated value of your LP position, redeemable for underlying PT + USDC."
+        info="Estimated value of your LP shares, redeemable for the underlying PT + USDC."
       />
       <StatTile
         label="Implied APY"
         value={MARKET_DEPLOYED && hasLiquidity && apyPct > 0 ? `${apyPct.toFixed(2)}%` : '—'}
-        sub="From the time-decay curve"
         tone="ember"
         icon={TrendingUp}
         loading={loading}
-        info="Annualized yield rate implied by the current market discount of PT below par."
+        info="Annualized rate implied by the PT discount below par on the time-decay curve."
       />
     </div>
   );

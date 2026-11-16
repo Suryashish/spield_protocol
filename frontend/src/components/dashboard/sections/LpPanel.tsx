@@ -2,7 +2,7 @@ import { useMemo, useState, useEffect, type CSSProperties } from 'react';
 import { Loader2, Wallet, AlertTriangle, Droplets, Plus, Minus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
@@ -136,21 +136,18 @@ const LpPanel = () => {
           </span>
           <InfoTooltip
             title="AMM Liquidity"
-            content="Supply PT and USDC in the current pool ratio. Earn an 80% share of swap fees on every trade. Minimal impermanent loss if held to maturity."
+            content="Supply PT and USDC in the current pool ratio to earn an 80% share of the swap fee on every trade. Hold to maturity for minimal impermanent loss. The USDC side is matched to the pool ratio for you."
           />
         </CardTitle>
-        <CardDescription>
-          Supply PT + USDC to earn the swap fee. Hold to maturity for minimal impermanent loss.
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {matured && (
           <div className="rounded-xl border border-ember/30 bg-ember/8 p-3 text-xs text-foreground flex items-start gap-2.5">
             <AlertTriangle size={15} className="mt-0.5 shrink-0 text-ember-text" />
             <div>
-              <p className="font-semibold text-ember-text">{activeSeries.name} Pool is Matured</p>
+              <p className="font-semibold text-ember-text">{activeSeries.name} pool has matured</p>
               <p className="mt-0.5 text-ink-muted leading-relaxed">
-                Trading on this market has ended. You can withdraw your full LP shares in the Remove tab below.
+                Trading has ended. Withdraw your LP shares under Remove.
               </p>
             </div>
           </div>
@@ -204,7 +201,7 @@ const LpPanel = () => {
               token="USDC"
               value={ptValid ? usdcNeeded.toLocaleString(undefined, { maximumFractionDigits: 6 }) : ''}
               balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
-              hint={`Auto-matched to the pool ratio (${ratio.toFixed(4)} USDC / PT).`}
+              hint={`Pool ratio ${ratio.toFixed(4)} USDC / PT`}
               invalid={overUsdc}
             />
           </>

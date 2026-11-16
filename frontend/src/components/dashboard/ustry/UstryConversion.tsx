@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, Layers, Loader2, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from '../sections/AmountField';
 import IssuerSelect from './IssuerSelect';
@@ -128,10 +128,9 @@ export default function UstryConversion({
           </span>
           <InfoTooltip
             title="USTRY conversion"
-            content="This converts the underlying USTRY asset at an executable exchange quote with a minimum output. It does not trade PT or YT; no PT pool is deployed for this series."
+            content={`Convert USDC and the underlying USTRY at a live, executable Stellar DEX quote with a minimum output. Output returns to your wallet, and ${CONVERSION.feeAssetLabel} is needed for fees. This does not trade PT or YT: no PT pool is deployed for this series.`}
           />
         </CardTitle>
-        <CardDescription>Convert USDC and USTRY using a live exchange quote.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div
@@ -155,10 +154,7 @@ export default function UstryConversion({
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              <span className="block">{sell ? 'Sell' : 'Buy'}</span>
-              <span className="block text-[10px] opacity-70">
-                {sell ? 'USTRY → USDC' : 'USDC → USTRY'}
-              </span>
+              {sell ? 'Sell USTRY' : 'Buy USTRY'}
             </button>
           ))}
         </div>
@@ -197,8 +193,6 @@ export default function UstryConversion({
           label="You receive"
           token={destination.code}
           value={quote ? units(quote.output) : ''}
-          hint="Live quote · subject to liquidity"
-          hintTone="brand"
           loading={busy && !quote}
         />
         <div className="well space-y-2 rounded-lg p-3 text-[12.5px]">
@@ -258,12 +252,13 @@ export default function UstryConversion({
                   : 'Get quote'}
           </Button>
         )}
-        <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-          Output returns to your wallet.
-          {CONVERSION.usdc.length > 1 &&
-            ` Sandbox USTRY trades against ${CONVERSION.usdc[0].short}; other USDC assets route through it and may be refused.`}{' '}
-          Conversion needs {CONVERSION.feeAssetLabel} for fees.
-        </p>
+        {/* Only when there is a USDC choice to explain; today each network offers one. */}
+        {CONVERSION.usdc.length > 1 && (
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+            Sandbox USTRY trades against {CONVERSION.usdc[0].short}; other USDC assets route through
+            it and may be refused.
+          </p>
+        )}
         <details className="border-t border-border pt-3">
           <summary className="cursor-pointer text-[12px] font-medium">
             Asset setup & route details
@@ -297,10 +292,6 @@ export default function UstryConversion({
             </Button>
           </div>
         </details>
-        <p className="text-[11px] text-subtle">
-          This market converts the underlying USTRY asset. A PT trading pool is not deployed for
-          this series.
-        </p>
       </CardContent>
     </Card>
   );

@@ -39,8 +39,6 @@ import {
   type SplitAdvice,
   buyYtFromUsdc,
   sellYtToUsdc,
-  impliedApyPct,
-  ptPriceHuman,
   daysToExpiry,
   isMatured,
   type SrMarketStats,
@@ -66,9 +64,9 @@ type Asset = 'pt' | 'yt';
  * The strategy language is not lost — it lives in the direction row's sub-label, which is where it
  * belongs, because the reason to buy PT is not the reason to sell it.
  */
-const ASSETS: { id: Asset; label: string; blurb: string }[] = [
-  { id: 'pt', label: 'PT', blurb: 'Fixed-rate principal' },
-  { id: 'yt', label: 'YT', blurb: 'Variable yield' },
+const ASSETS: { id: Asset; label: string }[] = [
+  { id: 'pt', label: 'PT' },
+  { id: 'yt', label: 'YT' },
 ];
 
 const SIDES: { id: Side; label: string; hint: Record<Asset, string> }[] = [
@@ -353,26 +351,25 @@ const SrTradePanel = () => {
             Trade — PT / YT
           </span>
           <InfoTooltip
-            title="Trade Guidance"
+            title="Trading PT and YT"
             content={
-              asset === 'pt'
-                ? 'One signature, straight from USDC — the SR wrap happens inside the transaction.'
-                : side === 'buy'
-                  ? 'Two signatures: wrap, then buy. A Blend deposit and a curve trade do not fit in one transaction — if you already hold SR, it is just one.'
-                  : 'Two signatures: sell, then unwrap. A curve trade and a Blend withdrawal do not fit in one transaction.'
+              <span className="block space-y-1.5">
+                <span className="block">
+                  PT is fixed-rate principal: buy it to lock a fixed return, sell it to exit before
+                  maturity. YT is the variable yield: buy it for leveraged exposure to the rate, sell
+                  it to take yield off the table.
+                </span>
+                <span className="block">
+                  {asset === 'pt'
+                    ? 'One signature, straight from USDC: the SR wrap happens inside the transaction.'
+                    : side === 'buy'
+                      ? 'Two signatures: wrap, then buy. A Blend deposit and a curve trade do not fit in one transaction; if you already hold SR, it is just one.'
+                      : 'Two signatures: sell, then unwrap. A curve trade and a Blend withdrawal do not fit in one transaction.'}
+                </span>
+              </span>
             }
           />
         </CardTitle>
-        <CardDescription>
-          {stats ? (
-            <>
-              {impliedApyPct(stats).toFixed(2)}% implied APY · PT {ptPriceHuman(stats).toFixed(4)} ·{' '}
-              {matured ? 'matured' : `${daysToExpiry(stats)}d to expiry`}
-            </>
-          ) : (
-            'Loading market…'
-          )}
-        </CardDescription>
       </CardHeader>
 
       <CardContent className="flex flex-1 flex-col gap-4">
@@ -408,7 +405,6 @@ const SrTradePanel = () => {
                 )}
               >
                 <span className="block text-sm font-semibold">{a.label}</span>
-                <span className="block text-[10px] opacity-70">{a.blurb}</span>
               </button>
             );
           })}
@@ -446,10 +442,9 @@ const SrTradePanel = () => {
                   matured && 'cursor-not-allowed opacity-40 hover:text-muted-foreground',
                 )}
               >
-                <span className="block text-xs font-medium">
+                <span className="block text-xs font-medium" title={sd.hint[asset]}>
                   {sd.label} {asset.toUpperCase()}
                 </span>
-                <span className="block text-[10px] opacity-70">{sd.hint[asset]}</span>
               </button>
             );
           })}
@@ -463,8 +458,8 @@ const SrTradePanel = () => {
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden />
               <span>
-                This series has matured, so the market is closed. Your PT is not stuck — it now
-                redeems at <strong>par</strong>, with no slippage and no liquidity required.
+                The market is closed: this series has matured. Your PT now redeems at{' '}
+                <strong>par</strong>.
               </span>
             </div>
             <Button size="sm" className="w-full" onClick={() => navigate('deposit')}>
@@ -510,13 +505,12 @@ const SrTradePanel = () => {
             <div className="mt-2.5 space-y-2 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-emerald-500">
                 <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span>
-                  {leverage.toFixed(1)}× notional yield multiplier (0 liquidation risk)
-                </span>
+                <span>{leverage.toFixed(1)}× yield exposure, no liquidation risk</span>
+                <InfoTooltip
+                  size={11}
+                  content={`${fmtTok(ytFaceHuman)} YT collects 100% of the floating yield on $${fmtTok(ytFaceHuman)} of underlying for ${stats ? daysToExpiry(stats) : 15} more days.`}
+                />
               </div>
-              <p className="text-muted-foreground leading-normal">
-                Receiving <strong className="text-foreground">{fmtTok(ytFaceHuman)} YT</strong>: collects 100% of floating yield on <strong className="text-foreground">${fmtTok(ytFaceHuman)}</strong> of underlying collateral for {stats ? daysToExpiry(stats) : 15} days.
-              </p>
               <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-foreground">
                 <div className="flex items-center justify-between font-medium">
                   <span>Actual cost to your wallet:</span>
@@ -526,7 +520,8 @@ const SrTradePanel = () => {
                 </div>
                 {parsed > (quoteHuman ?? 0) && (
                   <p className="mt-1 text-[11px] text-muted-foreground leading-tight">
-                    💡 <strong>Pool liquidity limit:</strong> The pool can currently fill only {fmtTok(quoteHuman ?? 0)} of your {parsed} USDC budget. Your wallet will only be charged {fmtTok(quoteHuman ?? 0)} USDC; the remaining {(parsed - (quoteHuman ?? 0)).toFixed(4)} USDC stays in your wallet.
+                    The pool can fill {fmtTok(quoteHuman ?? 0)} of your {parsed} USDC budget right now;
+                    the rest stays in your wallet.
                   </p>
                 )}
               </div>
@@ -535,7 +530,7 @@ const SrTradePanel = () => {
 
           {mode === 'buyPt' && quoteHuman !== null && quoteHuman > 0 && amountValid && (
             <p className="mt-2 text-xs text-muted-foreground">
-              {fmtTok(quoteHuman - parsed)} USDC of fixed return, locked in now and paid at maturity.
+              +{fmtTok(quoteHuman - parsed)} USDC fixed return at maturity
             </p>
           )}
 
@@ -544,8 +539,7 @@ const SrTradePanel = () => {
 
           {noFill && (
             <p className="mt-2 text-xs text-muted-foreground">
-              The pool cannot fill that size right now. Try a smaller amount — this is a liquidity
-              limit, not a problem with your position.
+              The pool can&apos;t fill that size right now. Try a smaller amount.
             </p>
           )}
         </div>
@@ -562,26 +556,28 @@ const SrTradePanel = () => {
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs leading-relaxed">
             <div className="mb-1 flex items-center gap-2 font-medium text-foreground">
               <TrendingUp className="h-3.5 w-3.5 text-amber-500" aria-hidden />
-              Large trade — splitting it would get a better price
+              Large trade: splitting it gets a better price
+              <InfoTooltip
+                size={11}
+                content="A single large fill is priced at the rate it leaves behind rather than the average rate along the way. More than about five pieces adds very little."
+              />
             </div>
             <p className="text-muted-foreground">
-              This is <strong className="text-foreground">{advice.pctOfPool.toFixed(1)}%</strong> of
-              the pool. Doing it in{' '}
-              <strong className="text-foreground">{advice.slices} smaller trades</strong> should
-              gain roughly{' '}
+              It is <strong className="text-foreground">{advice.pctOfPool.toFixed(1)}%</strong> of the
+              pool. <strong className="text-foreground">{advice.slices} smaller trades</strong> should
+              gain about{' '}
               <strong className="text-foreground">
                 {(advice.estimatedGainBps / 100).toFixed(2)}%
               </strong>
-              , because a single large fill is priced at the rate it leaves behind rather than the
-              average rate along the way. More than about five pieces adds very little.
+              .
             </p>
           </div>
         )}
 
         {/* ── Slippage: the user's only protection between simulation and execution ───────────── */}
         <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-          <div className="flex items-center gap-1.5 text-muted-foreground">
-            <span>Max slippage</span>
+          <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+            <span className="whitespace-nowrap">Max slippage</span>
             <InfoTooltip
               content="The transaction will automatically revert rather than executing if the execution price drifts beyond this threshold."
               size={11}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, ShieldCheck, AlertTriangle, ExternalLink } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import { useWallet } from '@/context/WalletContext';
 import { formatAmount, formatUsd } from '@/lib/soroban';
 import { NETWORK, SR_CONTRACTS, SR_DEPLOYED } from '@/lib/config';
@@ -23,19 +24,25 @@ import {
   type SrLpPosition,
 } from '@/lib/srstack';
 
+/** `sub` is for data (a USDC value, a split, a warning); explanations go in `info`. */
 const Row = ({
   label,
   value,
   sub,
+  info,
   accent,
 }: {
   label: string;
   value: React.ReactNode;
   sub?: React.ReactNode;
+  info?: string;
   accent?: boolean;
 }) => (
   <div className="flex items-baseline justify-between gap-4 py-2">
-    <span className="text-sm text-muted-foreground">{label}</span>
+    <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+      {label}
+      {info && <InfoTooltip content={info} size={11} />}
+    </span>
     <span className="text-right">
       <span className={accent ? 'font-semibold tabular-nums text-emerald-500' : 'font-medium tabular-nums'}>
         {value}
@@ -107,10 +114,13 @@ const SrPortfolioPanel = () => {
   return (
     <Card className="flex h-full flex-col">
       <CardHeader>
-        <CardTitle>Your v2 position</CardTitle>
-        <CardDescription>
-          {loading ? 'Loading…' : matured ? 'This series has matured.' : 'Live against the Blend testnet pool.'}
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">
+          Your v2 position
+          <InfoTooltip
+            title="Your v2 position"
+            content="Your SR stack position, live against the Blend testnet pool, with the market and the engine state behind it. SR balances are shown with their USDC value, since SR is a share whose rate only rises."
+          />
+        </CardTitle>
       </CardHeader>
 
       <CardContent className="flex flex-1 flex-col gap-4">
@@ -134,7 +144,7 @@ const SrPortfolioPanel = () => {
                 <Row
                   label="PT price"
                   value={stats ? ptPriceHuman(stats).toFixed(6) : '—'}
-                  sub="redeems at 1.000000 on expiry"
+                  info="PT redeems at 1.000000 on expiry."
                 />
                 <Row
                   label="Time to expiry"
@@ -152,7 +162,7 @@ const SrPortfolioPanel = () => {
                 <Row
                   label="SR exchange rate"
                   value={fromScalar12(rate).toFixed(6)}
-                  sub="USDC per SR — rises with Blend yield"
+                  info="USDC per SR. It rises with the Blend yield."
                 />
               </div>
             </section>
@@ -164,7 +174,7 @@ const SrPortfolioPanel = () => {
               </h3>
               {!isConnected ? (
                 <p className="rounded-lg border px-3 py-4 text-sm text-muted-foreground">
-                  Connect a wallet to see your balances.
+                  Connect your wallet
                 </p>
               ) : (
                 <div className="divide-y rounded-lg border px-3">
@@ -183,23 +193,21 @@ const SrPortfolioPanel = () => {
                         formatAmount(portfolio?.pt ?? 0n)
                       )
                     }
-                    sub={
-                      portfolio?.hasPtTrustline === false
-                        ? 'add it before buying PT'
-                        : 'redeems 1:1 at expiry'
-                    }
+                    sub={portfolio?.hasPtTrustline === false ? 'add it before buying PT' : undefined}
+                    info="Each PT redeems 1:1 at expiry."
                   />
                   <Row
                     label="YT"
                     value={formatAmount(portfolio?.yt ?? 0n)}
-                    sub={matured ? 'matured — earns nothing further' : 'earning Blend yield'}
+                    sub={matured ? 'matured, earns nothing further' : undefined}
+                    info="YT earns the Blend yield until expiry."
                   />
                   <Row
                     label="Claimable yield"
                     value={formatUsd(portfolio?.claimableYieldAsUsdc ?? 0n)}
-                    sub={
+                    info={
                       solvency
-                        ? `gross — the protocol takes ${(solvency.yieldFeeBps / 100).toFixed(2)}%`
+                        ? `Gross figure: the protocol takes ${(solvency.yieldFeeBps / 100).toFixed(2)}% of yield when you claim.`
                         : undefined
                     }
                     accent={(portfolio?.claimableYield ?? 0n) > 0n}
@@ -230,22 +238,23 @@ const SrPortfolioPanel = () => {
                   <Row
                     label="PT outstanding"
                     value={formatAmount(solvency.totalPy)}
-                    sub="every unit redeems at par"
+                    info="Every unit redeems at par."
                   />
                   <Row
                     label="Owed to YT holders"
                     value={formatAmount(solvency.surplus)}
-                    sub="SR above PT cover — a yield claim, not protocol surplus"
+                    info="SR above PT cover. It is a yield claim belonging to YT holders, not protocol surplus."
                   />
                 </div>
-                <div className="mt-2 flex items-start gap-2 text-xs text-muted-foreground">
+                <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
                   {solvency.held >= solvency.needed ? (
                     <>
-                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
-                      <span>
-                        Solvent: the engine holds enough SR to redeem every PT at par and pay every
-                        credited yield claim.
-                      </span>
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+                      <span>Solvent</span>
+                      <InfoTooltip
+                        size={11}
+                        content="The engine holds enough SR to redeem every PT at par and pay every credited yield claim."
+                      />
                     </>
                   ) : (
                     <>

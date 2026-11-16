@@ -3,7 +3,7 @@ import { ArrowDown, Loader2, Wallet, AlertTriangle, ShieldCheck, Lock, ArrowRigh
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from './AmountField';
 import { useWallet } from '@/context/WalletContext';
@@ -182,20 +182,13 @@ const DepositPanel = () => {
             title={mode === 'deposit' ? 'Deposit & Mint' : matured ? 'Redeem at Par' : 'Combine & Exit'}
             content={
               mode === 'deposit'
-                ? 'Supply USDC at par (1:1) to mint equal PT (fixed-rate bond) and YT (floating yield claim). No curve, no spread.'
+                ? 'Supply USDC at par (1:1) to mint equal PT and YT from the Blend USDC pool. PT is a fixed-rate bond that redeems 1:1 for USDC at maturity; YT earns the variable yield, claimable any time. No curve, no spread.'
                 : matured
-                  ? 'Burn PT for its face value in USDC — par, no curve, no slippage.'
-                  : 'Before maturity this burns equal PT and YT and returns face value — par, no spread. Holding only PT? Sell on the market instead.'
+                  ? 'Burn PT for its face value in USDC: par, no curve, no slippage. YT is no longer needed.'
+                  : 'Before maturity this burns equal PT and YT and returns their face value in USDC: par, no curve, no spread.'
             }
           />
         </CardTitle>
-        <CardDescription>
-          {mode === 'deposit'
-            ? 'Supply USDC to mint a fixed-rate bond (PT) + a yield token (YT)'
-            : matured
-              ? 'Burn PT for its face value in USDC — par, no curve, no slippage'
-              : 'Burn PT + YT together to exit at face value, without paying the spread'}
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {/* Mode selector.
@@ -227,15 +220,6 @@ const DepositPanel = () => {
                     ? 'Redeem'
                     : 'Combine'}
               </span>
-              <span className="block text-[10px] opacity-70">
-                {m === 'deposit'
-                  ? matured
-                    ? 'Series Matured'
-                    : 'USDC → PT + YT'
-                  : matured
-                    ? 'PT → USDC'
-                    : 'PT + YT → USDC'}
-              </span>
             </button>
           ))}
         </div>
@@ -247,8 +231,8 @@ const DepositPanel = () => {
             <div>
               <p className="font-semibold text-ember-text">Minting is closed for {activeSeries.name}</p>
               <p className="mt-0.5 text-ink-muted leading-relaxed">
-                This series reached maturity on {activeSeries.maturityDate}. New deposits and mints are disabled on chain.
-                Switch to the <strong className="text-foreground">Redeem</strong> tab to redeem PT at par, or select a live series in the top navbar.
+                Use <strong className="text-foreground">Redeem</strong> to get PT back at par, or pick a
+                live series at the top.
               </p>
             </div>
           </div>
@@ -292,91 +276,41 @@ const DepositPanel = () => {
               label="You receive"
               token="PT"
               value={amountValid ? parsed.toLocaleString() : ''}
-              hint="Redeems 1:1 at maturity"
-              hintTone="brand"
             />
-            <AmountField
-              label="You receive"
-              token="YT"
-              value={amountValid ? parsed.toLocaleString() : ''}
-              hint="Variable · claim anytime"
-              hintTone="ember"
-            />
+            <AmountField label="You receive" token="YT" value={amountValid ? parsed.toLocaleString() : ''} />
           </div>
         ) : (
-          <AmountField
-            label="You receive"
-            token="USDC"
-            value={amountValid ? parsed.toLocaleString() : ''}
-            hint="Face value · no curve, no slippage"
-            hintTone="brand"
-          />
+          <AmountField label="You receive" token="USDC" value={amountValid ? parsed.toLocaleString() : ''} />
         )}
 
-        {/* Summary */}
+        {/* Summary: only what the fields above do not already say. */}
         <div className="space-y-1.5 well rounded-lg p-3">
           {mode === 'deposit' ? (
-            <>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">Yield source</span>
-                <span className="text-foreground">Blend (USDC pool)</span>
-              </div>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">You receive</span>
-                <span className="text-foreground">
-                  {amountValid
-                    ? `${parsed.toLocaleString()} PT + ${parsed.toLocaleString()} YT`
-                    : '— PT + — YT'}
-                </span>
-              </div>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">Redeem PT 1:1</span>
-                <span className="text-foreground">at maturity</span>
-              </div>
-            </>
+            <div className="flex justify-between text-[12.5px]">
+              <span className="text-muted-foreground">Yield source</span>
+              <span className="text-foreground">Blend (USDC pool)</span>
+            </div>
           ) : (
-            <>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">You burn</span>
-                <span className="text-foreground">
-                  {amountValid
-                    ? matured
-                      ? `${parsed.toLocaleString()} PT`
-                      : `${parsed.toLocaleString()} PT + ${parsed.toLocaleString()} YT`
-                    : '—'}
-                </span>
-              </div>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">Price</span>
-                <span className="text-foreground">Face value — no curve</span>
-              </div>
-              <div className="flex justify-between text-[12.5px]">
-                <span className="text-muted-foreground">
-                  {matured ? 'YT no longer required' : 'Needs both legs'}
-                </span>
-                <span className="text-foreground">
-                  {matured ? 'matured' : 'equal PT + YT'}
-                </span>
-              </div>
-            </>
+            <div className="flex justify-between text-[12.5px]">
+              <span className="text-muted-foreground">Price</span>
+              <span className="text-foreground">Face value, no curve</span>
+            </div>
           )}
         </div>
 
-        {/* The one thing about this call a user cannot guess: the same button burns one leg or two
-            depending on expiry, and before maturity it needs BOTH. Say it rather than letting them
-            find out from a reverted transaction. */}
+        {/* The one thing about this call a user cannot guess: before maturity the same button needs
+            BOTH legs. Say it rather than letting them find out from a reverted transaction. */}
         {mode === 'redeem' && !matured && (
           <p className="text-xs text-muted-foreground">
-            Before maturity this burns equal PT <em>and</em> YT and returns face value — no spread,
-            but it needs both legs. Holding only PT? Sell it on the{' '}
+            Needs equal PT and YT. Only have PT?{' '}
             <button
               type="button"
               onClick={() => navigate('markets')}
               className="font-medium text-brand-text underline underline-offset-2"
             >
-              market
-            </button>{' '}
-            instead, or wait for maturity.
+              Sell it on Markets
+            </button>
+            .
           </p>
         )}
 
@@ -391,20 +325,16 @@ const DepositPanel = () => {
           <div className="space-y-2 rounded-xl border border-brand/25 bg-primary/[0.07] p-4 text-xs">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <ShieldCheck size={15} className="shrink-0 text-brand-text" />
-              One-time wallet setup — takes 5 seconds
+              One-time setup
+              <InfoTooltip
+                size={12}
+                content="PT is an ordinary Stellar asset, so your wallet has to trust it before it can receive it. YT needs nothing: it is a contract, not a classic asset."
+              />
             </div>
             <p className="text-muted-foreground leading-relaxed">
-              Before you can receive PT, your wallet needs to &quot;trust&quot; it — PT is an ordinary
-              Stellar asset, and Stellar asks first. This is a{' '}
-              <span className="font-semibold text-foreground">free, one-click step</span> and no USDC
-              leaves your wallet. YT needs nothing: it is a contract rather than a classic asset,
-              which is exactly what lets it carry your yield when it moves.
+              Enable PT so your wallet can receive it. It is free, takes one signature, and no USDC
+              moves.
             </p>
-            <ol className="list-decimal list-inside space-y-1 text-muted-foreground">
-              <li>Click <span className="font-medium text-foreground">Enable PT</span> below</li>
-              <li>Approve the transaction in Freighter (no cost)</li>
-              <li>Come back here and deposit your USDC</li>
-            </ol>
           </div>
         )}
 
@@ -434,8 +364,7 @@ const DepositPanel = () => {
             <span className="flex min-w-0 items-start gap-2 text-muted-foreground">
               <Lock size={13} className="mt-px shrink-0 text-brand-text" />
               <span>
-                Want a <span className="font-medium text-foreground">fixed rate</span>
-                instead of variable yield?
+                Prefer a <span className="font-medium text-foreground">fixed rate</span>?
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1 font-medium text-brand-text">
@@ -458,10 +387,8 @@ const DepositPanel = () => {
             <span className="flex min-w-0 items-start gap-2 text-muted-foreground">
               <TrendingUp size={13} className="mt-px shrink-0 text-brand-text" />
               <span>
-                This page splits at <span className="font-medium text-foreground">par</span> — you
-                get both legs and no discount. To{' '}
-                <span className="font-medium text-foreground">buy PT below par</span> and lock that
-                gap as a fixed return, or to sell either leg, use the market.
+                <span className="font-medium text-foreground">Buy PT below par</span>, or sell either
+                leg?
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1 font-medium text-brand-text">
