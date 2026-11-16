@@ -93,6 +93,8 @@ const amountOf = (value: string) => {
 const fmtTok = (v: bigint) =>
   (Number(v) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 6 });
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+/** `amount` less a slippage allowance in basis points, rounded down. */
+const minAfterSlippage = (amount: bigint, bps: bigint) => (amount * (10_000n - bps)) / 10_000n;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What one quote produced, keyed by every input it depended on. */
@@ -276,13 +278,14 @@ export default function UstryTradePanel({
 
   // ---------------------------------------------------------------- availability
 
+  // The same gate the SR Wrapper puts on this `deposit` call (stale or falling NAV, entry closed,
+  // custody shortfall, maturity), plus the cap. Without it step 1 sells and step 2 reverts.
   const sustryDepositBlocked =
     !buying &&
     asset === 'sustry' &&
-    !!m.data &&
-    (m.data.paused ||
+    (m.entryBlocked ||
       matured ||
-      (!!quote && m.data.state.receipts + m.data.state.backing + quote.ustry > m.data.cap));
+      (!!quote && !!m.data && m.data.state.receipts + m.data.state.backing + quote.ustry > m.data.cap));
   const blocked: string | null = !d
     ? (market.error ?? null)
     : d.paused
@@ -354,7 +357,12 @@ export default function UstryTradePanel({
         if (asset === 'usdc') {
           const usdcIn = mode === 'buyYt' ? reviewed.cost : entered;
           const before = await ustryBalance(wallet);
-          const conv = await conversionQuote(wallet, series.id, usdc, ustry, usdcIn, nav);
+          const fresh = await conversionQuote(wallet, series.id, usdc, ustry, usdcIn, nav);
+          // The swap is held to the USTRY the user reviewed, within their slippage setting.
+          const floor = minAfterSlippage(reviewed.ustry, slippageBps);
+          if (fresh.output < floor)
+            throw new Error('The USDC → USTRY price moved past your slippage setting. Nothing was traded; review the new quote.');
+          const conv = { ...fresh, minimum: fresh.minimum > floor ? fresh.minimum : floor };
           begin(0, `1 of ${of}`);
           if (!(await m.run('Swap USDC for USTRY', () => executeConversion(wallet, conv))))
             throw new Error('The USDC swap did not go through. Nothing was traded.');
@@ -405,9 +413,19 @@ export default function UstryTradePanel({
           const ok =
             asset === 'sustry'
               ? await m.transact('Deposit USTRY into sUSTRY', 'deposit', received)
-              : await m.run('Swap USTRY for USDC', async () =>
-                  executeConversion(wallet, await conversionQuote(wallet, series.id, ustry, usdc, received, nav)),
-                );
+              : await m.run('Swap USTRY for USDC', async () => {
+                  const fresh = await conversionQuote(wallet, series.id, ustry, usdc, received, nav);
+                  // Held to the USDC the user reviewed (pro rata to the USTRY the sale paid),
+                  // within their slippage setting.
+                  const expected = reviewed.ustry > 0n ? (reviewed.out * received) / reviewed.ustry : 0n;
+                  const floor = minAfterSlippage(expected, slippageBps);
+                  if (fresh.output < floor)
+                    throw new Error('The USTRY → USDC price moved past your slippage setting.');
+                  return executeConversion(wallet, {
+                    ...fresh,
+                    minimum: fresh.minimum > floor ? fresh.minimum : floor,
+                  });
+                });
           if (!ok)
             throw new Error(`The sale succeeded and paid USTRY, but the ${asset === 'sustry' ? 'sUSTRY deposit' : 'USDC swap'} did not. The USTRY is in your wallet.`);
         }
@@ -430,7 +448,7 @@ export default function UstryTradePanel({
   const busy = working || m.busy;
   const days = d ? Math.max(0, Math.ceil((d.expiry - m.clock / 1000) / 86400)) : 0;
   const leverage =
-    mode === 'buyYt' && quote && quote.out > 0n && quote.ustry > 0n
+    mode === 'buyYt' && quote && quote.out > 0n && quote.ustry > 0n && factor > 0n
       ? Number(quote.out) / Number(ustryToFace(quote.ustry, factor))
       : 0;
   const receiveDisplay = !amountValid
@@ -441,7 +459,9 @@ export default function UstryTradePanel({
         ? fmtTok(quote.out)
         : 'no quote';
   const fixedReturn =
-    mode === 'buyPt' && quote && quote.out > 0n ? quote.out - ustryToFace(quote.ustry, factor) : 0n;
+    mode === 'buyPt' && quote && quote.out > 0n && factor > 0n
+      ? quote.out - ustryToFace(quote.ustry, factor)
+      : 0n;
   const guidance =
     asset === 'ustry'
       ? 'One signature, straight from USTRY — the market settles in USTRY directly.'

@@ -825,7 +825,9 @@ export function UstryMarkets({ model }: Props) {
   // With a PT/USTRY pool deployed, Markets is laid out exactly as Blend's: the market chart beside
   // the trade panel, which takes USTRY, USDC or sUSTRY itself. Without one it is the NAV chart and
   // the USDC conversion, as before.
-  if (model.c.market) return <UstryPtYtMarkets model={model} />;
+  // Keyed so a series or wallet switch starts from a clean read, never the previous pool's.
+  if (model.c.market)
+    return <UstryPtYtMarkets key={`${model.activeSeries.id}:${model.address ?? ''}`} model={model} />;
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">

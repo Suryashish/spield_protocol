@@ -204,7 +204,7 @@ export default function UstryDashboard() {
     ) : activeNav === 'markets' ? (
       <UstryMarkets model={model} />
     ) : activeNav === 'liquidity' && hasMarket ? (
-      <UstryPool model={model} />
+      <UstryPool key={`${model.activeSeries.id}:${model.address ?? ''}`} model={model} />
     ) : activeNav === 'solvency' ? (
       <UstrySolvency model={model} />
     ) : activeNav === 'activity' ? (

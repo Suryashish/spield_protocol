@@ -54,7 +54,8 @@ export default function UstryMarketChart({
   const price = d ? Number(d.ptPrice) / 1e12 : 0;
   return (
     <MarketChartView
-      loading={loading && !history}
+      // A failed series read leaves no factor to convert with: show the empty state, not a spinner.
+      loading={loading && !history && !m.error}
       history={history}
       apyPct={d ? Number(d.impliedApy) / 1e10 : 0}
       ptPrice={price}
