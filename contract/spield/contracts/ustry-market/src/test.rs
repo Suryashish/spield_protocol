@@ -972,8 +972,335 @@ fn only_the_admin_can_tune_or_pause() {
     assert!(w.m().try_pause().is_err());
     env.mock_all_auths();
     assert!(!w.m().is_paused());
-    assert_eq!(code(w.m().try_set_ln_fee_root(&(MAX_LN_FEE_ROOT + 1))), Error::FeeNotAllowed as u32);
-    assert_eq!(code(w.m().try_set_treasury_fee_share(&(MAX_TREASURY_FEE_SHARE_BPS + 1))), Error::FeeShareTooHigh as u32);
+    assert_eq!(code(w.m().try_schedule_fee_params(&(MAX_LN_FEE_ROOT + 1), &0)), Error::FeeNotAllowed as u32);
+    assert_eq!(code(w.m().try_schedule_fee_params(&-1, &0)), Error::FeeNotAllowed as u32);
+    assert_eq!(
+        code(w.m().try_schedule_fee_params(&0, &(MAX_TREASURY_FEE_SHARE_BPS + 1))),
+        Error::FeeShareTooHigh as u32
+    );
+}
+
+#[test]
+fn fee_changes_wait_out_the_governance_timelock() {
+    let w = World::new(90 * DAY);
+    w.std_seed();
+    let root0 = w.m().ln_fee_root();
+    let share0 = w.m().treasury_fee_share_bps();
+    assert_eq!(code(w.m().try_apply_fee_params()), MarketError::NoPendingChange as u32);
+    assert_eq!(code(w.m().try_cancel_fee_params()), MarketError::NoPendingChange as u32);
+
+    let eta = w.m().schedule_fee_params(&MAX_LN_FEE_ROOT, &MAX_TREASURY_FEE_SHARE_BPS);
+    assert_eq!(eta, w.now() + w.m().timelock());
+    assert!(w.m().timelock() >= DAY);
+    // Nothing changes until the timelock has run, and trades keep pricing on the old fee.
+    assert_eq!(code(w.m().try_apply_fee_params()), Error::TimelockNotElapsed as u32);
+    assert_eq!(w.m().ln_fee_root(), root0);
+    assert_eq!(w.m().treasury_fee_share_bps(), share0);
+    let p = w.m().pending_fee_params().unwrap();
+    assert_eq!((p.ln_fee_root, p.treasury_fee_share_bps, p.eta), (MAX_LN_FEE_ROOT, MAX_TREASURY_FEE_SHARE_BPS, eta));
+
+    // Cancel, reschedule, and apply once due.
+    w.m().cancel_fee_params();
+    assert!(w.m().pending_fee_params().is_none());
+    let eta = w.m().schedule_fee_params(&(FEE_ROOT_010 / 2), &1_000);
+    w.skip(eta - w.now() - 1);
+    assert_eq!(code(w.m().try_apply_fee_params()), Error::TimelockNotElapsed as u32);
+    w.skip(1);
+    w.m().apply_fee_params();
+    assert_eq!(w.m().ln_fee_root(), FEE_ROOT_010 / 2);
+    assert_eq!(w.m().treasury_fee_share_bps(), 1_000);
+    assert!(w.m().pending_fee_params().is_none());
+}
+
+#[test]
+fn only_the_admin_can_schedule_or_apply_fee_changes_or_skim() {
+    let w = World::new(90 * DAY);
+    let env = &w.env;
+    let mallory = w.user(0);
+    env.mock_auths(&[MockAuth {
+        address: &mallory,
+        invoke: &MockAuthInvoke {
+            contract: &w.market,
+            fn_name: "schedule_fee_params",
+            args: (0i128, 0u32).into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(w.m().try_schedule_fee_params(&0, &0).is_err());
+    env.mock_auths(&[MockAuth {
+        address: &mallory,
+        invoke: &MockAuthInvoke {
+            contract: &w.market,
+            fn_name: "skim",
+            args: (mallory.clone(),).into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(w.m().try_skim(&mallory).is_err());
+    env.mock_auths(&[MockAuth {
+        address: &mallory,
+        invoke: &MockAuthInvoke {
+            contract: &w.market,
+            fn_name: "apply_fee_params",
+            args: ().into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(w.m().try_apply_fee_params().is_err());
+    env.mock_all_auths();
+}
+
+#[test]
+fn skim_sends_only_what_the_pool_holds_above_its_reserves() {
+    let w = World::new(90 * DAY);
+    w.std_seed();
+    let reserves = w.m().reserves();
+    let to = w.user(0);
+    // Nothing above reserves: nothing moves.
+    assert_eq!(w.m().skim(&to), (0, 0, 0));
+    // Donated USTRY and PT + YT are skimmed exactly; reserves and custody are untouched.
+    w.mint_to(&w.market, 1_234 * UNIT);
+    let (donor, face) = w.user_with_py(100 * UNIT);
+    w.pt().transfer(&donor, &w.market, &face);
+    w.yt().transfer(&donor, &w.market, &face);
+    assert_eq!(w.m().skim(&to), (face, 1_234 * UNIT, face));
+    assert_eq!(w.bal(&to), 1_234 * UNIT);
+    assert_eq!(w.pt().balance(&to), face);
+    assert_eq!(w.yt().balance(&to), face);
+    assert_eq!(w.m().reserves(), reserves);
+    assert!(w.m().custody_ok());
+    // While the pool is short there is no excess to take.
+    w.sac().clawback(&w.market, &(10 * UNIT));
+    assert_eq!(w.m().skim(&to).1, 0);
+}
+
+#[test]
+fn a_restoration_after_haircut_exits_is_recoverable_by_skim_not_stranded() {
+    let w = World::new(90 * DAY);
+    let (a, sa) = w.std_seed();
+    let (_, as_res) = w.m().reserves();
+    let total = w.m().total_shares();
+    let lost = as_res / 10;
+    w.sac().clawback(&w.market, &lost);
+    let (_, paid) = w.m().remove_liquidity(&a, &(sa / 2), &0, &0);
+    // The issuer restores everything it took: more than the remaining reserve is short by.
+    w.mint_to(&w.market, lost);
+    assert!(w.m().custody_ok());
+    let skimmed = w.m().skim(&w.treasury).1;
+    // The excess is the departed LP's haircut (to the stroop, up to rounding), now available
+    // to make them whole instead of being stranded in the pool.
+    let claim = as_res * (sa / 2) / total;
+    std::println!("haircut exit paid {paid} of {claim}; skimmed {skimmed}");
+    assert!((skimmed - (claim - paid)).abs() <= 2, "{skimmed} vs {}", claim - paid);
+    let (_, as_res2) = w.m().reserves();
+    assert_eq!(w.bal(&w.market), as_res2);
+}
+
+#[test]
+fn the_reviews_0_2_percent_first_seed_is_refused_and_a_seed_inside_the_band_trades() {
+    // PT face for a seed whose PT share of value is `bps`, against 100k USTRY.
+    let seed = |w: &World, bps: i128| {
+        let side = 100_000 * UNIT;
+        let side_usd = side * FACTOR_SCALE / w.s().state().factor;
+        let pt_usd = side_usd * bps / (10_000 - bps);
+        let split = w.usd_to_ustry(pt_usd) + UNIT;
+        let lp = w.user(split + side);
+        let face = w.s().deposit_split(&lp, &split, &0);
+        let pt_in = pt_usd.min(face);
+        (lp, pt_in, side)
+    };
+    let w = World::new(90 * DAY);
+    let (lp, pt_in, side) = seed(&w, 20); // 0.2% PT, the review's bricking seed
+    assert_eq!(code(w.m().try_add_liquidity(&lp, &pt_in, &side, &0)), Error::ImbalancedLiquidity as u32);
+    let (lp, pt_in, side) = seed(&w, 90); // 0.9%: inside the curve's band, outside the safe one
+    assert_eq!(code(w.m().try_add_liquidity(&lp, &pt_in, &side, &0)), Error::ImbalancedLiquidity as u32);
+    let (lp, pt_in, side) = seed(&w, 150); // 1.5%: accepted, and the pool trades
+    w.m().add_liquidity(&lp, &pt_in, &side, &0);
+    let (s, f) = w.user_with_py(10 * UNIT);
+    w.m().swap_exact_pt_for_asset(&s, &f, &0, &0);
+}
+
+#[test]
+fn a_first_seed_outside_the_safe_band_is_refused() {
+    for (split, side) in [(UNIT, 1_000_000 * UNIT), (1_000_000 * UNIT, UNIT)] {
+        let w = World::new(90 * DAY);
+        let lp = w.user(split + side);
+        let face = w.s().deposit_split(&lp, &split, &0);
+        assert_eq!(
+            code(w.m().try_add_liquidity(&lp, &face, &side, &0)),
+            Error::ImbalancedLiquidity as u32,
+            "seed {split}:{side}"
+        );
+    }
+}
+
+/// The pool's PT share (SCALAR_12) after a PT buy of `amount` USTRY, booked as the market books
+/// it (the whole input, less the treasury's cut, which only makes this an upper bound).
+fn pt_share_after_buy(w: &World, amount: i128) -> Option<i128> {
+    let out = w.m().quote_buy_pt(&amount);
+    if out <= 0 {
+        return None;
+    }
+    let (pt_res, as_res) = w.m().reserves();
+    let pt = pt_res - out;
+    let usd = (as_res + amount) * FACTOR_SCALE / w.s().state().factor;
+    Some(pt * SCALAR_12 / (pt + usd))
+}
+
+/// The USTRY buy that the curve still quotes and that leaves the booked PT share at `target`.
+fn pt_buy_landing_at(w: &World, target: i128) -> i128 {
+    let (mut lo, mut hi) = (UNIT, 1_000_000_000 * UNIT);
+    while hi - lo > UNIT {
+        let mid = lo + (hi - lo) / 2;
+        match pt_share_after_buy(w, mid) {
+            Some(p) if p > target => lo = mid,
+            _ => hi = mid,
+        }
+    }
+    lo
+}
+
+#[test]
+fn no_trade_can_leave_the_pool_where_the_curve_stops_pricing() {
+    // The deploy-default curve (scalar_root 160) is flat enough to quote a pool down to the
+    // curve's 0.5% floor; the test default (40) reaches PT par first.
+    let w = World::unbound(90 * DAY);
+    w.m().initialize(&w.series, &(160 * SCALAR_12), &FEE_ROOT_010, &APY_350, &2_000);
+    w.std_seed();
+    // A buy the curve itself accepts (it checks 0.5% on the post-fee input) but that books the
+    // pool at 0.75% PT: inside the curve's band, outside the safe one. Refused by the market.
+    let risky = pt_buy_landing_at(&w, SCALAR_12 * 75 / 10_000);
+    let share = pt_share_after_buy(&w, risky).expect("the curve quotes it");
+    std::println!("buy {risky} books PT share {share}");
+    assert!(share < SAFE_MIN_PROPORTION && share > SCALAR_12 / 200, "share {share}");
+    let t = w.user(risky);
+    assert_eq!(
+        code(w.m().try_swap_exact_asset_for_pt(&t, &risky, &0, &0)),
+        Error::InsufficientLiquidity as u32
+    );
+    // A buy that books 2% PT fills, and the pool still trades both ways after 60 more days of
+    // NAV growth have lowered its PT share further.
+    let ok = pt_buy_landing_at(&w, SCALAR_12 * 2 / 100);
+    w.m().swap_exact_asset_for_pt(&t, &ok, &0, &0);
+    w.advance(60 * DAY);
+    let s = w.user(100 * UNIT);
+    w.m().swap_exact_asset_for_pt(&s, &(10 * UNIT), &0, &0);
+    let (seller, face) = w.user_with_py(100 * UNIT);
+    w.m().swap_exact_pt_for_asset(&seller, &face, &0, &0);
+}
+
+/// The largest PT buy the curve quotes right now (0 if none).
+fn largest_quotable_pt_buy(w: &World) -> i128 {
+    let (mut lo, mut hi) = (0, 1_000_000_000 * UNIT);
+    while hi - lo > UNIT {
+        let mid = lo + (hi - lo) / 2;
+        if w.m().quote_buy_pt(&mid) > 0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The external review's attack: an ordinary trader repeats the largest buy the curve will quote
+/// (on the old code, four of them reached the 0.5% floor and one day of NAV growth bricked the
+/// pool for good). Then the same with YT sales, which also lower the PT share. Every trade that
+/// would book the pool below the safe band is refused, and after 81 days of NAV growth every
+/// trade type, quote and LP action still works.
+#[test]
+fn repeated_maximum_trades_and_nav_growth_cannot_brick_the_pool() {
+    for scalar in [40, 160] {
+        let w = World::unbound(90 * DAY);
+        w.m().initialize(&w.series, &(scalar * SCALAR_12), &FEE_ROOT_010, &APY_350, &2_000);
+        w.std_seed();
+        let whale = w.user(1_000_000_000 * UNIT);
+        let mut refused = 0;
+        for _ in 0..8 {
+            let max = largest_quotable_pt_buy(&w);
+            if max == 0 {
+                break;
+            }
+            match w.m().try_swap_exact_asset_for_pt(&whale, &max, &0, &0) {
+                Ok(_) => {}
+                Err(_) => {
+                    refused += 1;
+                    let code_ = code(w.m().try_swap_exact_asset_for_pt(&whale, &max, &0, &0));
+                    assert_eq!(code_, Error::InsufficientLiquidity as u32);
+                    // The biggest buy the guard allows instead.
+                    let ok = pt_buy_landing_at(&w, SAFE_MIN_PROPORTION + SCALAR_12 / 1_000);
+                    if ok > UNIT {
+                        let _ = w.m().try_swap_exact_asset_for_pt(&whale, &ok, &0, &0);
+                    }
+                }
+            }
+        }
+        // YT sales take PT out of the pool too: a seller dumping YT is held to the band as well.
+        let (seller, face) = w.user_with_py(5_000_000 * UNIT);
+        let mut chunk = face;
+        while chunk > UNIT {
+            if w.m().try_sell_yt_exact_in(&seller, &chunk, &0, &0).is_err() {
+                chunk /= 2;
+            }
+        }
+        let share = |w: &World| {
+            let (pt, asx) = w.m().reserves();
+            let usd = asx * FACTOR_SCALE / w.s().state().factor;
+            pt * SCALAR_12 / (pt + usd)
+        };
+        let after_attack = share(&w);
+        std::println!("scalar {scalar}: {refused} refused; PT share after attack {after_attack}");
+        assert!(after_attack >= SAFE_MIN_PROPORTION, "share {after_attack}");
+
+        // 81 days of NAV growth (the review's horizon), then everything still trades.
+        w.advance(81 * DAY);
+        assert!(share(&w) > SCALAR_12 / 200, "still inside the curve's own band");
+        assert!(w.m().pt_price() > 0 && w.m().quote_sell_pt(&UNIT) > 0 && w.m().quote_buy_pt(&UNIT) > 0);
+        let t = w.user(1_000 * UNIT);
+        // Drift can take a pool parked at the 1% edge just under it. Then a PT buy (further out)
+        // is refused, while every trade back towards balance works — so it is never stuck.
+        if share(&w) < SAFE_MIN_PROPORTION {
+            assert_eq!(
+                code(w.m().try_swap_exact_asset_for_pt(&t, &(10 * UNIT), &0, &0)),
+                Error::InsufficientLiquidity as u32
+            );
+        }
+        let (s, f) = w.user_with_py(100 * UNIT);
+        w.m().swap_exact_pt_for_asset(&s, &f, &0, &0);
+        assert!(share(&w) >= SAFE_MIN_PROPORTION);
+        w.m().swap_exact_asset_for_pt(&t, &(10 * UNIT), &0, &0);
+        let b = w.user(1_000 * UNIT);
+        w.m().buy_yt_exact_out(&b, &UNIT, &(1_000 * UNIT), &0);
+        w.m().sell_yt_exact_in(&b, &UNIT, &0, &0);
+        let (lp, f2) = w.user_with_py(1_000 * UNIT);
+        let (pt_res, as_res) = w.m().reserves();
+        let as_in = f2 * as_res / pt_res + 1;
+        w.mint_to(&lp, as_in);
+        assert!(w.m().add_liquidity(&lp, &f2, &as_in, &1) > 0);
+    }
+}
+
+#[test]
+fn a_pool_outside_the_safe_band_may_only_trade_back_towards_balance() {
+    let w = World::new(90 * DAY);
+    w.std_seed();
+    // Put the pool at ~0.8% PT (inside the curve's band, outside the safe one), as NAV drift
+    // could, with custody matching the booked reserve.
+    let (pt_res, as_res) = w.m().reserves();
+    let target_usd = pt_res * 124;
+    let target_as = w.usd_to_ustry(target_usd);
+    w.mint_to(&w.market, target_as - as_res);
+    w.env.as_contract(&w.market, || storage::set_asset_reserve(&w.env, target_as));
+    assert!(w.m().custody_ok());
+
+    // Buying PT pushes it further out: refused. Selling PT moves it back: allowed.
+    let t = w.user(100 * UNIT);
+    assert_eq!(
+        code(w.m().try_swap_exact_asset_for_pt(&t, &(100 * UNIT), &0, &0)),
+        Error::InsufficientLiquidity as u32
+    );
+    let (seller, face) = w.user_with_py(1_000 * UNIT);
+    assert!(w.m().swap_exact_pt_for_asset(&seller, &face, &0, &0) > 0);
 }
 
 // ===========================================================================

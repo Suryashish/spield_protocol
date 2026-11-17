@@ -181,3 +181,49 @@ pub fn fee_root_set(env: &Env, ln_fee_root: i128) {
 pub fn treasury_share_set(env: &Env, bps: u32) {
     TreasuryShareSet { bps }.publish(env);
 }
+
+#[contractevent]
+#[derive(Clone)]
+pub struct FeeParamsScheduled {
+    pub ln_fee_root: i128,
+    pub treasury_fee_share_bps: u32,
+    pub eta: u64,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct FeeParamsCancelled {}
+
+/// Tokens the pool held above its recorded reserves, sent out by `skim`.
+#[contractevent]
+#[derive(Clone)]
+pub struct Skimmed {
+    #[topic]
+    pub to: Address,
+    pub pt: i128,
+    pub asset: i128,
+    pub yt: i128,
+}
+
+pub fn fee_params_scheduled(env: &Env, ln_fee_root: i128, treasury_fee_share_bps: u32, eta: u64) {
+    FeeParamsScheduled {
+        ln_fee_root,
+        treasury_fee_share_bps,
+        eta,
+    }
+    .publish(env);
+}
+
+pub fn fee_params_cancelled(env: &Env) {
+    FeeParamsCancelled {}.publish(env);
+}
+
+pub fn skimmed(env: &Env, to: &Address, pt: i128, asset: i128, yt: i128) {
+    Skimmed {
+        to: to.clone(),
+        pt,
+        asset,
+        yt,
+    }
+    .publish(env);
+}
