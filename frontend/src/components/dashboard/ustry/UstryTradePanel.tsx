@@ -96,6 +96,8 @@ const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 /** `amount` less a slippage allowance in basis points, rounded down. */
 const minAfterSlippage = (amount: bigint, bps: bigint) => (amount * (10_000n - bps)) / 10_000n;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MOVED =
+  'The price moved past your slippage setting since you reviewed this quote. Nothing was traded in this step; review the new quote.';
 
 /** What one quote produced, keyed by every input it depended on. */
 type Quote = {
@@ -318,10 +320,22 @@ export default function UstryTradePanel({
   /** The wallet's USTRY, read from the token contract (current as soon as a transaction lands). */
   const ustryBalance = (wallet: string) =>
     readContract<bigint>(m.c.asset, 'balance', [addr(wallet)]);
+  /**
+   * The minimum-output floor for a market trade, held to what the user **reviewed**: `reviewedOut`
+   * less their slippage allowance. A fresh simulation must still reach that floor before anything
+   * is signed; if the price moved further since the review, nothing is sent. (Bounding on the
+   * fresh simulation alone would let any move between review and click through silently.)
+   */
+  async function reviewedBound(kind: TradeKind, amount: bigint, reviewedOut: bigint) {
+    const floor = minAfterSlippage(reviewedOut, slippageBps);
+    const { expected, bound } = await slippageBound(d!.market, kind, amount, m.address ?? '', slippageBps);
+    if (floor <= 0n || expected < floor) throw new Error(MOVED);
+    return bound > floor ? bound : floor;
+  }
   /** Waits until the wallet holds at least `minimum` more USTRY than `before`. */
-  async function ustryReceived(wallet: string, before: bigint, minimum: bigint) {
+  async function ustryReceived(wallet: string, before: bigint, minimum: bigint, tries = 8) {
     let received = 0n;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < tries; i++) {
       const after = await ustryBalance(wallet);
       received = after > before ? after - before : 0n;
       if (received >= minimum) break;
@@ -337,7 +351,13 @@ export default function UstryTradePanel({
     const wallet = m.address;
     const series = m.activeSeries;
     const two = asset !== 'ustry';
-    const of = two ? 2 : 1;
+    // A YT buy puts the whole max-in in hand (it includes the slippage allowance) and the market
+    // refunds the unused part in USTRY. Paid in sUSTRY or USDC, a third step returns that change
+    // in the asset the user paid with.
+    const changeBack = mode === 'buyYt' && asset !== 'ustry';
+    const of = changeBack ? 3 : two ? 2 : 1;
+    /** Shown after a trade that succeeded but left something for the user to know. */
+    let notice = '';
     setWorking(true);
     setActionError('');
     if (doneTimer.current) clearTimeout(doneTimer.current);
@@ -354,6 +374,8 @@ export default function UstryTradePanel({
         // Step 1 (USDC / sUSTRY): turn only what the trade needs into USTRY.
         let spend = entered;
         if (mode === 'buyYt') spend = reviewed.ustry; // the max-in, not the whole budget
+        // The wallet's USTRY before anything moves: what the change-back step measures from.
+        const startUstry = changeBack ? await ustryBalance(wallet) : 0n;
         if (asset === 'usdc') {
           const usdcIn = mode === 'buyYt' ? reviewed.cost : entered;
           const before = await ustryBalance(wallet);
@@ -379,28 +401,68 @@ export default function UstryTradePanel({
         const ok =
           mode === 'buyPt'
             ? await m.run('Buy PT with USTRY', async () => {
-                const { bound } = await slippageBound(d.market, 'buy_pt', spend, wallet, slippageBps);
+                // Held to the PT the user reviewed (pro rata to the USTRY actually in hand, which a
+                // USDC fill can move), within their slippage setting — not to a fresh quote.
+                const reviewedPt =
+                  reviewed.ustry > 0n ? (reviewed.out * spend) / reviewed.ustry : reviewed.out;
+                const bound = await reviewedBound('buy_pt', spend, reviewedPt);
                 return writeTrade(series, wallet, 'buy_pt', spend, bound);
               })
             : await m.run('Buy YT with USTRY', async () => {
                 // USTRY and sUSTRY put exactly the quoted max-in in hand, so the trade requests
                 // exactly the face shown. A USDC fill can differ from its quote, so it re-sizes on
-                // the USTRY actually received.
+                // the USTRY actually received — but never below the reviewed face less slippage.
                 const { face, maxIn } =
                   asset === 'usdc' ? await ytSize(spend) : { face: reviewed.face, maxIn: reviewed.ustry };
                 if (face <= 0n) throw new Error('No fillable YT size for that budget — try less.');
+                if (asset === 'usdc' && face < minAfterSlippage(reviewed.face, slippageBps))
+                  throw new Error(MOVED);
                 return writeTrade(series, wallet, 'buy_yt', face, maxIn);
               });
         if (!ok)
           throw new Error(
             two ? `The trade did not go through. Your ${NAME[asset]} is now USTRY in your wallet: pay with USTRY to finish.` : 'The trade did not go through.',
           );
+        if (changeBack) {
+          // Step 3: return the unused allowance in the asset paid with. Measured from the balance
+          // before step 1 and capped at what step 1 put in hand, so no other USTRY is swept in.
+          const change = await ustryReceived(wallet, startUstry, 1n, 3);
+          const back = change < spend ? change : spend;
+          const kept = (why: string) =>
+            `YT bought. ${fmtTok(back)} USTRY of unused slippage allowance is in your wallet as USTRY: ${why}`;
+          if (back > 0n && asset === 'sustry') {
+            if (m.entryBlocked || matured) {
+              notice = kept('the series is not taking sUSTRY deposits right now.');
+            } else {
+              begin(1, `3 of ${of}`);
+              if (!(await m.transact('Deposit unused USTRY back into sUSTRY', 'deposit', back)))
+                notice = kept('depositing it back into sUSTRY did not go through.');
+            }
+          } else if (back > 0n && asset === 'usdc') {
+            // A swap needs a quote the DEX can fill, held to its own NAV-bounded minimum.
+            let conv: Awaited<ReturnType<typeof conversionQuote>> | null = null;
+            try {
+              conv = await conversionQuote(wallet, series.id, ustry, usdc, back, nav);
+            } catch {
+              conv = null;
+            }
+            if (!conv || conv.output <= 0n) {
+              notice = kept('it is too small to swap back to USDC right now.');
+            } else {
+              begin(1, `3 of ${of}`);
+              const swap = conv;
+              if (!(await m.run('Swap unused USTRY back to USDC', () => executeConversion(wallet, swap))))
+                notice = kept('swapping it back to USDC did not go through.');
+            }
+          }
+        }
       } else {
         // Step 1: sell PT/YT for USTRY.
         const before = await ustryBalance(wallet);
         begin(0, two ? `1 of ${of}` : null);
         const sold = await m.run(`Sell ${leg.toUpperCase()} for USTRY`, async () => {
-          const { bound } = await slippageBound(d.market, KIND[mode], entered, wallet, slippageBps);
+          // Held to the USTRY the user reviewed, within their slippage setting.
+          const bound = await reviewedBound(KIND[mode], entered, reviewed.ustry);
           return writeTrade(series, wallet, KIND[mode], entered, bound);
         });
         if (!sold) throw new Error('The sale did not go through.');
@@ -431,6 +493,7 @@ export default function UstryTradePanel({
         }
       }
       setAmount('');
+      if (notice) setActionError(notice);
       setProgress({ state: 'done' });
       doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
     } catch (e) {
@@ -467,10 +530,14 @@ export default function UstryTradePanel({
       ? 'One signature, straight from USTRY — the market settles in USTRY directly.'
       : asset === 'usdc'
         ? buying
-          ? 'Two signatures: swap USDC for USTRY on the Stellar DEX, then trade. A DEX swap cannot share a transaction with a contract call.'
+          ? leg === 'yt'
+            ? 'Up to three signatures: swap USDC for USTRY on the Stellar DEX, trade, then swap the unused slippage allowance back to USDC. A DEX swap cannot share a transaction with a contract call.'
+            : 'Two signatures: swap USDC for USTRY on the Stellar DEX, then trade. A DEX swap cannot share a transaction with a contract call.'
           : 'Two signatures: trade for USTRY, then swap it for USDC on the Stellar DEX.'
         : buying
-          ? 'Two signatures: withdraw sUSTRY to USTRY, then trade.'
+          ? leg === 'yt'
+            ? 'Up to three signatures: withdraw sUSTRY to USTRY, trade, then deposit the unused slippage allowance back as sUSTRY.'
+            : 'Two signatures: withdraw sUSTRY to USTRY, then trade.'
           : 'Two signatures: trade for USTRY, then deposit it as sUSTRY.';
 
   return (
@@ -655,8 +722,12 @@ export default function UstryTradePanel({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
-                  Includes your {Number(slippageBps) / 100}% slippage allowance; any part the trade
-                  does not use comes back as USTRY in the same transaction.
+                  Includes your {Number(slippageBps) / 100}% slippage allowance;{' '}
+                  {asset === 'sustry'
+                    ? 'any part the trade does not use is deposited back as sUSTRY in one more signature.'
+                    : asset === 'usdc'
+                      ? 'any part the trade does not use is swapped back to USDC in one more signature.'
+                      : 'any part the trade does not use comes back as USTRY in the same transaction.'}
                   {quote.cost * 100n < entered * 90n &&
                     ` The pool can currently fill only this much of your ${fmtTok(entered)} ${NAME[asset]} budget; the rest stays in your wallet.`}
                 </p>

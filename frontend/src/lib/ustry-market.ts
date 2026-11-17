@@ -329,7 +329,7 @@ const MARKET_ERRORS: Record<number, string> = {
   80: 'The pool cannot fill this size. Try a smaller amount.',
   81: 'The price moved past your slippage limit. Refresh the quote and try again.',
   83: 'You do not hold that many LP shares.',
-  84: 'That deposit does not match the pool ratio. Use the suggested USTRY amount.',
+  84: 'That deposit does not match the pool ratio. Use the suggested USTRY amount (a first deposit must keep PT between 1% and 99% of the pool’s value).',
   101: 'This series has reached maturity, so the market no longer trades. Withdraw liquidity and redeem PT on Deposit.',
   106: 'That amount is too small to trade.',
   120: 'The NAV feed is unavailable, so YT cannot be bought right now. PT trades and YT sales still work.',
@@ -341,11 +341,28 @@ const MARKET_ERRORS: Record<number, string> = {
   126: 'The pool holds less than its recorded reserves (likely an issuer clawback). Trading is frozen; LP withdrawals are paid pro-rata from what is held.',
   127: 'This market is not bound to a valid series.',
   128: 'The series refused the operation. Refresh and check balances and NAV.',
+  129: 'No fee change is scheduled.',
 };
+
+/**
+ * Token failures a trader can hit inside a trade or LP call. These numbers are Stellar Asset
+ * Contract codes (USTRY) or series claim-token codes (PT/YT). The market's own trade and LP entry
+ * points never raise them (in the shared enum they are admin-only or unused), so for those
+ * methods they can only mean this. Kept out of `MARKET_ERRORS`, where an admin call could collide.
+ */
+const TOKEN_ERRORS: Record<number, string> = {
+  3: 'Your wallet does not hold that much PT or YT. Refresh your balances and try a smaller amount.',
+  10: 'Your wallet does not hold enough USTRY for this. Refresh your balances and try a smaller amount.',
+  11: 'This USTRY balance is frozen by the issuer, so it cannot move right now.',
+  13: 'This wallet has no USTRY trustline. Add the trustline, then try again.',
+};
+const TOKEN_ERROR_METHODS = new Set([...Object.values(ENTRY), 'add_liquidity', 'remove_liquidity']);
 
 export function marketErrorFormatter(raw: string, method: string): string {
   const m = /Error\(Contract, #(\d+)\)/.exec(raw);
-  const known = m ? MARKET_ERRORS[Number(m[1])] : undefined;
+  const code = m ? Number(m[1]) : NaN;
+  const known =
+    MARKET_ERRORS[code] ?? (TOKEN_ERROR_METHODS.has(method) ? TOKEN_ERRORS[code] : undefined);
   return known ?? `${method.replaceAll('_', ' ')} was rejected. Refresh and check balances. ${raw.slice(0, 160)}`;
 }
 
