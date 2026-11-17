@@ -1295,8 +1295,6 @@ impl UstryMarket {
         }
     }
 
-    /// Recorded reserves must be non-negative and backed by what the pool holds. A donation only
-    /// makes the held side larger; a clawback makes it smaller and fails trading closed.
     /// PT share of pool value, SCALAR_12, with the USTRY leg valued at `index` (as the curve does).
     fn pt_proportion(env: &Env, pt: i128, asset: i128, index: i128) -> i128 {
         let usd = math::mul_div_floor(env, asset, index, SCALAR_12)
@@ -1333,6 +1331,8 @@ impl UstryMarket {
         panic_with_error!(env, Error::InsufficientLiquidity);
     }
 
+    /// Recorded reserves must be non-negative and backed by what the pool holds. A donation only
+    /// makes the held side larger; a clawback makes it smaller and fails trading closed.
     fn assert_sane(env: &Env) {
         let pt_res = storage::pt_reserve(env);
         let as_res = storage::asset_reserve(env);

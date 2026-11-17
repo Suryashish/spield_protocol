@@ -221,7 +221,7 @@ Seeding is a separate, funded step: split USTRY on the series for PT, then
    series cap. Raise both together.
 5. **Admin.** Single key. Use the same multisig plan as the series before any real liquidity.
 6. **The deployed testnet market runs the previous WASM.** The band guard, timelocked fees,
-   `skim` and error confirmation are in the source and tests (49 tests) but not on chain yet. Ship
+   `skim` and error confirmation are in the source and tests (47 tests) but not on chain yet. Ship
    them with `schedule_upgrade` + `apply_upgrade` (24 h timelock), or by redeploying.
 7. **Issuer-controlled exits.** `remove_liquidity` pays PT and USTRY together. If the issuer
    freezes an LP's USTRY, their PT leg waits with it. This is accepted: the PT is the series' claim
