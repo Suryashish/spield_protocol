@@ -68,6 +68,14 @@ pub const MAX_TREASURY_FEE_SHARE_BPS: u32 = 5_000;
 /// Hard ceiling on the annualized fee root (SCALAR_12) — 5%/yr.
 pub const MAX_LN_FEE_ROOT: i128 = SCALAR_12 / 20;
 
+/// The PT share of pool value (SCALAR_12) a trade or the first deposit may leave the pool at.
+/// The curve refuses to price at all outside 0.5%–99.5%, and NAV growth keeps lowering the PT
+/// share between trades, so a pool left just inside that band could later fall out of it and
+/// never trade again. Keeping trades inside 1%–99% leaves a 2× margin for that drift; a trade
+/// that moves an already-outside pool back towards balance is always allowed.
+pub const SAFE_MIN_PROPORTION: i128 = SCALAR_12 / 100;
+pub const SAFE_MAX_PROPORTION: i128 = SCALAR_12 - SCALAR_12 / 100;
+
 /// The series' factor scale (`spield_ustry_series::FACTOR_SCALE`).
 pub const FACTOR_SCALE: i128 = 1_000_000_000_000_000_000;
 
@@ -96,6 +104,8 @@ pub enum MarketError {
     SeriesNotBound = 127,
     /// The series refused the operation for a reason not listed above.
     SeriesRejected = 128,
+    /// No fee-parameter change is scheduled.
+    NoPendingChange = 129,
 }
 
 // ------------------------------------------------------------------ series interface
@@ -321,6 +331,15 @@ impl UstryMarket {
                 if s <= MINIMUM_LIQUIDITY {
                     panic_with_error!(&env, Error::InvalidAmount);
                 }
+                // Any ratio *inside* the safe band opens at the configured rate, but a seed
+                // outside it (anyone may seed first) would leave a pool the curve never prices.
+                // Valued at the factor `initialize` cached: no oracle read, and the series factor
+                // only falls, so this is the conservative side.
+                let index = Self::index_of(&env, storage::last_factor(&env));
+                let prop = Self::pt_proportion(&env, pt_in, asset_in, index);
+                if !(SAFE_MIN_PROPORTION..=SAFE_MAX_PROPORTION).contains(&prop) {
+                    panic_with_error!(&env, Error::ImbalancedLiquidity);
+                }
                 (s - MINIMUM_LIQUIDITY, s, pt_in, asset_in)
             } else {
                 let by_pt = math::mul_div_floor(&env, pt_in, total, pt_res)
@@ -471,6 +490,7 @@ impl UstryMarket {
 
         storage::set_pt_reserve(&env, pt_res + pt_in);
         storage::set_asset_reserve(&env, pre_as_res - as_out - treasury_as);
+        Self::assert_band(&env, pt_res, pre_as_res, index);
         Self::record_treasury(&env, treasury_as);
         Self::sync_implied_rate(&env, pt_res, pre_as_res, index);
         storage::bump_instance(&env);
@@ -519,6 +539,7 @@ impl UstryMarket {
         let pre_as_res = storage::asset_reserve(&env);
         storage::set_pt_reserve(&env, pt_res - t.pt_amount);
         storage::set_asset_reserve(&env, pre_as_res + asset_in - treasury_as);
+        Self::assert_band(&env, pt_res, pre_as_res, index);
         Self::record_treasury(&env, treasury_as);
         Self::sync_implied_rate(&env, pt_res, pre_as_res, index);
         storage::bump_instance(&env);
@@ -638,6 +659,7 @@ impl UstryMarket {
 
         storage::set_pt_reserve(&env, pt_res + face);
         storage::set_asset_reserve(&env, pre_as_res - pool_as - treasury_as);
+        Self::assert_band(&env, pt_res, pre_as_res, index);
         Self::record_treasury(&env, treasury_as);
         Self::sync_implied_rate(&env, pt_res, pre_as_res, index);
         storage::bump_instance(&env);
@@ -717,6 +739,7 @@ impl UstryMarket {
         let pre_as_res = storage::asset_reserve(&env);
         storage::set_pt_reserve(&env, pt_res - yt_in);
         storage::set_asset_reserve(&env, pre_as_res + (got - user_as) - treasury_as);
+        Self::assert_band(&env, pt_res, pre_as_res, index);
         Self::record_treasury(&env, treasury_as);
         Self::sync_implied_rate(&env, pt_res, pre_as_res, index);
         storage::bump_instance(&env);
@@ -943,28 +966,100 @@ impl UstryMarket {
 
     // ================= admin =================
 
-    pub fn set_ln_fee_root(env: Env, v: i128) {
+    /// **Schedule** a new fee root and treasury share. They take effect only through
+    /// [`Self::apply_fee_params`], after the same governance timelock as an upgrade (≥ 24 h), so
+    /// traders and LPs see a fee change coming and can act before it lands. Scheduling again
+    /// replaces the pending change and restarts its clock. Returns the earliest apply time.
+    pub fn schedule_fee_params(env: Env, ln_fee_root: i128, treasury_fee_share_bps: u32) -> u64 {
         storage::get_admin(&env).require_auth();
-        if !(0..=MAX_LN_FEE_ROOT).contains(&v) {
+        if !(0..=MAX_LN_FEE_ROOT).contains(&ln_fee_root) {
             panic_with_error!(&env, Error::FeeNotAllowed);
         }
-        storage::set_ln_fee_root(&env, v);
-        storage::bump_instance(&env);
-        events::fee_root_set(&env, v);
-    }
-
-    pub fn set_treasury_fee_share(env: Env, bps: u32) {
-        storage::get_admin(&env).require_auth();
-        if bps > MAX_TREASURY_FEE_SHARE_BPS {
+        if treasury_fee_share_bps > MAX_TREASURY_FEE_SHARE_BPS {
             panic_with_error!(&env, Error::FeeShareTooHigh);
         }
-        storage::set_treasury_fee_share_bps(&env, bps);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .saturating_add(governance::timelock(&env));
+        storage::set_pending_fee_params(
+            &env,
+            Some(&storage::PendingFeeParams {
+                ln_fee_root,
+                treasury_fee_share_bps,
+                eta,
+            }),
+        );
         storage::bump_instance(&env);
-        events::treasury_share_set(&env, bps);
+        events::fee_params_scheduled(&env, ln_fee_root, treasury_fee_share_bps, eta);
+        eta
     }
 
-    /// The treasury must be able to receive USTRY (a contract, or an account with a trustline),
-    /// or every fee-bearing trade fails.
+    /// Apply the scheduled fee change once its timelock has elapsed.
+    pub fn apply_fee_params(env: Env) {
+        storage::get_admin(&env).require_auth();
+        let p = storage::pending_fee_params(&env)
+            .unwrap_or_else(|| panic_with_error!(&env, MarketError::NoPendingChange));
+        if env.ledger().timestamp() < p.eta {
+            panic_with_error!(&env, Error::TimelockNotElapsed);
+        }
+        storage::set_ln_fee_root(&env, p.ln_fee_root);
+        storage::set_treasury_fee_share_bps(&env, p.treasury_fee_share_bps);
+        storage::set_pending_fee_params(&env, None);
+        storage::bump_instance(&env);
+        events::fee_root_set(&env, p.ln_fee_root);
+        events::treasury_share_set(&env, p.treasury_fee_share_bps);
+    }
+
+    pub fn cancel_fee_params(env: Env) {
+        storage::get_admin(&env).require_auth();
+        if storage::pending_fee_params(&env).is_none() {
+            panic_with_error!(&env, MarketError::NoPendingChange);
+        }
+        storage::set_pending_fee_params(&env, None);
+        storage::bump_instance(&env);
+        events::fee_params_cancelled(&env);
+    }
+
+    pub fn pending_fee_params(env: Env) -> Option<storage::PendingFeeParams> {
+        storage::pending_fee_params(&env)
+    }
+
+    /// Send `to` whatever the pool holds **above** its recorded reserves: PT or USTRY donated or
+    /// restored by the issuer after LPs already exited with a clawback haircut, and any YT (the
+    /// market holds YT only inside a trade). Recorded reserves are never touched, so this cannot
+    /// reach LP funds; while the pool is short, the excess is zero. Lets the operator make a
+    /// haircut LP whole after a restoration instead of the tokens being stranded.
+    pub fn skim(env: Env, to: Address) -> (i128, i128, i128) {
+        storage::get_admin(&env).require_auth();
+        let me = env.current_contract_address();
+        let pt = token::Client::new(&env, &storage::get_pt(&env));
+        let asset = token::Client::new(&env, &storage::get_asset(&env));
+        let yt = token::Client::new(&env, &storage::get_yt(&env));
+        let excess = |held: i128, reserve: i128| if held > reserve { held - reserve } else { 0 };
+        let pt_x = excess(pt.balance(&me), storage::pt_reserve(&env));
+        let as_x = excess(asset.balance(&me), storage::asset_reserve(&env));
+        let yt_x = yt.balance(&me).max(0);
+        if pt_x > 0 {
+            pt.transfer(&me, &to, &pt_x);
+        }
+        if as_x > 0 {
+            asset.transfer(&me, &to, &as_x);
+        }
+        if yt_x > 0 {
+            yt.transfer(&me, &to, &yt_x);
+        }
+        storage::bump_instance(&env);
+        // No `assert_sane`: skim must work while the pool is short too (its excess is then zero
+        // for the short leg), and it only ever moves `held − reserve`.
+        events::skimmed(&env, &to, pt_x, as_x, yt_x);
+        (pt_x, as_x, yt_x)
+    }
+
+    /// Instant, unlike the fee parameters: it moves no trader or LP funds — only where the
+    /// protocol's own fee cut goes — and a treasury that can no longer receive USTRY must be
+    /// replaceable at once. The treasury must be able to receive USTRY (a contract, or an account
+    /// with a trustline), or every fee-bearing trade fails.
     pub fn set_treasury(env: Env, treasury: Address) {
         storage::get_admin(&env).require_auth();
         storage::set_treasury(&env, &treasury);
@@ -1200,6 +1295,42 @@ impl UstryMarket {
         }
     }
 
+    /// PT share of pool value, SCALAR_12, with the USTRY leg valued at `index` (as the curve does).
+    fn pt_proportion(env: &Env, pt: i128, asset: i128, index: i128) -> i128 {
+        let usd = math::mul_div_floor(env, asset, index, SCALAR_12)
+            .unwrap_or_else(|e| panic_with_error!(env, e));
+        let total = pt
+            .checked_add(usd)
+            .unwrap_or_else(|| panic_with_error!(env, Error::MathOverflow));
+        if total <= 0 {
+            return 0;
+        }
+        math::mul_div_floor(env, pt, SCALAR_12, total).unwrap_or_else(|e| panic_with_error!(env, e))
+    }
+
+    /// Refuse a trade that leaves the pool's **booked** reserves outside the safe band
+    /// ([`SAFE_MIN_PROPORTION`]–[`SAFE_MAX_PROPORTION`]), unless it moves the pool towards
+    /// balance. The curve checks its own band on the post-fee amount, but the pool books the LP
+    /// fee too, and NAV growth lowers the PT share after the fact; without this a trade could
+    /// leave the pool where the curve refuses every later trade, permanently.
+    fn assert_band(env: &Env, pre_pt: i128, pre_as: i128, index: i128) {
+        let post = Self::pt_proportion(
+            env,
+            storage::pt_reserve(env),
+            storage::asset_reserve(env),
+            index,
+        );
+        if (SAFE_MIN_PROPORTION..=SAFE_MAX_PROPORTION).contains(&post) {
+            return;
+        }
+        let pre = Self::pt_proportion(env, pre_pt, pre_as, index);
+        let half = SCALAR_12 / 2;
+        if (post - half).abs() < (pre - half).abs() {
+            return;
+        }
+        panic_with_error!(env, Error::InsufficientLiquidity);
+    }
+
     /// Recorded reserves must be non-negative and backed by what the pool holds. A donation only
     /// makes the held side larger; a clawback makes it smaller and fails trading closed.
     fn assert_sane(env: &Env) {
@@ -1224,15 +1355,54 @@ impl UstryMarket {
             _ => None,
         };
         let mapped = match code {
-            Some(series_code::ORACLE_UNAVAILABLE) => MarketError::NavUnavailable,
-            Some(series_code::ORACLE_STALE) => MarketError::NavStale,
-            Some(series_code::DRAWDOWN) => MarketError::NavDrawdown,
-            Some(series_code::INSOLVENT) => MarketError::SeriesCustodyFrozen,
+            // Above every Stellar Asset Contract code (1–13) and the claim token's (5, 100): only
+            // the series raises these.
             Some(series_code::PAUSED) => MarketError::SeriesPaused,
             Some(series_code::CAP) => MarketError::SeriesCapReached,
+            // These four numbers are also Stellar Asset Contract codes (AccountMissing,
+            // AccountIsNotClassic, Allowance, Overflow), and a USTRY transfer failing inside the
+            // series surfaces with the same number. Name the series' reason only when its own
+            // view confirms it. This runs only on the failure path.
+            Some(
+                c @ (series_code::ORACLE_UNAVAILABLE
+                | series_code::ORACLE_STALE
+                | series_code::DRAWDOWN
+                | series_code::INSOLVENT),
+            ) => Self::confirmed_series_reason(env, c),
             _ => MarketError::SeriesRejected,
         };
         panic_with_error!(env, mapped)
+    }
+
+    /// The market error for series code `code`, if the series' current view agrees; otherwise
+    /// [`MarketError::SeriesRejected`]. The failed call was rolled back, so the view reflects the
+    /// same state the call saw.
+    fn confirmed_series_reason(env: &Env, code: u32) -> MarketError {
+        let series = storage::get_series(env);
+        let status = match SeriesClient::new(env, &series).try_status() {
+            Ok(Ok(s)) => s,
+            _ => return MarketError::SeriesRejected,
+        };
+        let nav_unusable = !status.oracle_ok || !status.fresh;
+        match code {
+            series_code::ORACLE_UNAVAILABLE if nav_unusable => MarketError::NavUnavailable,
+            series_code::ORACLE_STALE if nav_unusable => MarketError::NavStale,
+            series_code::DRAWDOWN
+                if !nav_unusable
+                    && status.state.last_observation.price < status.state.high_water =>
+            {
+                MarketError::NavDrawdown
+            }
+            series_code::INSOLVENT => {
+                let held = token::Client::new(env, &storage::get_asset(env)).balance(&series);
+                if held < status.state.receipts.saturating_add(status.state.backing) {
+                    MarketError::SeriesCustodyFrozen
+                } else {
+                    MarketError::SeriesRejected
+                }
+            }
+            _ => MarketError::SeriesRejected,
+        }
     }
 
     fn authorize_asset_pull(env: &Env, asset: &Address, spender: &Address, amount: i128) {

@@ -64,13 +64,20 @@ try {
   assert.equal(m.proportionalAdd({ ptReserve: 0n, assetReserve: 0n, totalShares: 0n }, 5n), null, 'first LP chooses');
 
   // ---- error mapping covers every market code -------------------------------------------------
-  for (const code of [120, 121, 122, 123, 124, 125, 126, 127, 128, 4, 80, 81, 83, 84, 101, 106]) {
+  for (const code of [120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 4, 80, 81, 83, 84, 101, 106]) {
     const text = m.marketErrorFormatter(`HostError: Error(Contract, #${code})`, 'buy_yt_exact_out');
     assert.ok(!text.includes('was rejected'), `code ${code} has a specific message`);
   }
   assert.match(m.marketErrorFormatter('HostError: Error(Contract, #121)', 'x'), /stale/i);
   assert.match(m.marketErrorFormatter('HostError: Error(Contract, #126)', 'x'), /pro-rata/);
   assert.match(m.marketErrorFormatter('something else', 'sell_yt_exact_in'), /^sell yt exact in was rejected/);
+  // Token failures inside trade / LP calls get their own message; elsewhere they stay generic.
+  for (const method of ['swap_exact_asset_for_pt', 'swap_exact_pt_for_asset', 'buy_yt_exact_out', 'sell_yt_exact_in', 'add_liquidity', 'remove_liquidity'])
+    for (const code of [3, 10, 11, 13])
+      assert.ok(!m.marketErrorFormatter(`HostError: Error(Contract, #${code})`, method).includes('was rejected'), `${method} #${code}`);
+  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #10)', 'swap_exact_asset_for_pt'), /enough USTRY/);
+  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #3)', 'sell_yt_exact_in'), /PT or YT/);
+  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #10)', 'set_timelock'), /was rejected/);
 
   // ---- percent formatting -----------------------------------------------------------------------
   assert.equal(m.pct(35_000_000_000n), '3.50%');

@@ -45,18 +45,41 @@ What could not be reused as-is: `srmarket` calls the Blend engine's `mint_py` / 
    tells the app how much. Measured as WASM against RedStone's mainnet feed, these two changes took
    `buy_yt_exact_out` from 50.3% to 47.2% of the per-transaction memory limit (from 53.6% to 44.5%
    on the relay fixture).
-4. **Series refusals become specific errors** (codes 120–128, above every shared code):
+4. **Series refusals become specific errors** (codes 120–129, above every shared code):
    `NavUnavailable`, `NavStale`, `NavDrawdown`, `SeriesPaused`, `SeriesCapReached`,
-   `SeriesCustodyFrozen`, `PoolCustodyShortfall`, `SeriesNotBound`, `SeriesRejected`. The app maps
-   each to a sentence. `shared` gained no variants, because that would change every dependent
-   contract's WASM.
+   `SeriesCustodyFrozen`, `PoolCustodyShortfall`, `SeriesNotBound`, `SeriesRejected`,
+   `NoPendingChange`. The app maps each to a sentence. `shared` gained no variants, because that
+   would change every dependent contract's WASM. Four series codes (6, 7, 9, 12) are also Stellar
+   Asset Contract codes, so a USTRY transfer failing inside the series arrives with the same
+   number. For those four the market names the series' reason only if the series' own `status()`
+   (and, for custody, its USTRY balance) confirms it; otherwise it reports `SeriesRejected`. This
+   runs only on the failure path.
 5. **Clawback policy for the pool (new).** USTRY has `auth_clawback_enabled`. If USTRY is clawed
    back from the pool, every trade fails closed (`PoolCustodyShortfall`). `remove_liquidity` stays
    open: each leg is paid pro-rata from `min(reserve, held)` while the full pro-rata claim is retired
    from the reserve. Every LP takes the same haircut whatever order they leave in, and a later
    restoration benefits whoever remains. This complements the series' policy A, where a clawback
    from the *series* freezes its USTRY payouts, which blocks YT trades only.
-6. **No USDC router.** USDC → USTRY is a classic DEX path payment. A contract cannot invoke one, and
+6. **Trades keep the pool where the curve can price it.** The curve refuses to price at all
+   outside a 0.5%–99.5% PT share, and nothing can move a pool back once it is outside. The curve
+   checks the post-fee input, the pool books the LP fee too, and NAV growth keeps lowering the PT
+   share between trades. So with the flatter deploy curve (`scalar_root` 160), one large PT buy
+   could book the pool at about 0.8% and leave it one NAV update from never trading again. Every
+   trade therefore checks the **booked** reserves against 1%–99%, which leaves a 2× margin for
+   drift. A trade that moves an out-of-band pool back towards balance is always allowed. The first
+   deposit must also fall inside 1%–99% (anyone may seed first), valued at the factor `initialize`
+   cached, so no oracle read is needed.
+7. **Fee changes are timelocked.** `schedule_fee_params(ln_fee_root, treasury_fee_share_bps)` →
+   `apply_fee_params()` after the governance timelock (≥ 24 h, the same as upgrades), with
+   `cancel_fee_params` and `pending_fee_params`. Traders and LPs see a change coming. `pause` stays
+   instant, because it is a safety switch. `set_treasury` stays instant too: it moves no trader or
+   LP funds, and a treasury that can no longer receive USTRY must be replaceable at once. This
+   intentionally differs from the Blend `srmarket`.
+8. **`skim(to)`** (admin) sends out only what the pool holds **above** its recorded reserves, plus
+   any YT. That covers donations, and an issuer restoration that arrives after LPs already exited
+   with a haircut; before `skim`, those tokens stayed stranded with no owner. It can never reach
+   reserves, and while the pool is short the excess is zero.
+9. **No USDC router.** USDC → USTRY is a classic DEX path payment. A contract cannot invoke one, and
    a transaction cannot combine one with a contract call. The app converts on Markets first, so
    USDC → PT/YT is two signatures, stated up front. If a Soroban AMM ever holds deep USTRY/USDC
    liquidity, a router becomes possible; no such pool was evaluated here.
@@ -133,8 +156,8 @@ state; this is the mainnet configuration):
 |---|---|---|
 | `swap_exact_asset_for_pt` | 11.3% | 32.0% |
 | `swap_exact_pt_for_asset` | 13.1% | 32.3% |
-| `buy_yt_exact_out` | 12.7% | **47.2%** |
-| `sell_yt_exact_in` | 12.8% | 41.3% |
+| `buy_yt_exact_out` | 12.9% | **47.3%** |
+| `sell_yt_exact_in` | 13.0% | 41.3% |
 | `remove_liquidity` | 1.5% | 15.5% |
 
 RedStone's fold costs about 1.1 MB more than the relay's. `buy_yt_exact_out` is the tightest path.
@@ -146,7 +169,7 @@ seeding real liquidity** (`buy_yt_exact_out` above all).
 
 ## Tests
 
-- `cargo test -p spield-ustry-market`: 38 tests against the real series, NAV relay and claim
+- `cargo test -p spield-ustry-market`: 47 tests against the real series, NAV relay and claim
   tokens over a clawback-enabled SAC. They cover exact conservation on every trade, NAV
   freshness/drawdown/pause/cap refusals, both clawback policies, expiry and post-maturity
   redemption, slippage/deadline/zero/overflow guards, panic-free quotes, ratio-guarded LP adds,
@@ -197,3 +220,25 @@ Seeding is a separate, funded step: split USTRY on the series for PT, then
 4. **Mainnet sizing.** The series cap bounds the pool's PT too, so pool depth is capped by the
    series cap. Raise both together.
 5. **Admin.** Single key. Use the same multisig plan as the series before any real liquidity.
+6. **The deployed testnet market runs the previous WASM.** The band guard, timelocked fees,
+   `skim` and error confirmation are in the source and tests (47 tests) but not on chain yet. Ship
+   them with `schedule_upgrade` + `apply_upgrade` (24 h timelock), or by redeploying.
+7. **Issuer-controlled exits.** `remove_liquidity` pays PT and USTRY together. If the issuer
+   freezes an LP's USTRY, their PT leg waits with it. This is accepted: the PT is the series' claim
+   on the same issuer's asset.
+8. **Discrete NAV steps.** A trader who could order trades around a NAV fold could capture about
+   one step of yield near expiry. This is the same exposure as Pendle's discrete yield index, and
+   Stellar's ordering makes it hard to do in practice.
+
+### Trade panel (app)
+
+- Every market trade is held to the quote the user **reviewed**: the on-chain minimum is that
+  quote less the chosen slippage. If a fresh simulation at click time is already below it, nothing
+  is signed. (Before this, the bound came from the click-time simulation, so a price move between
+  review and click went through silently.)
+- Buying YT with sUSTRY withdraws the whole max-in, including the slippage allowance. The unused
+  part is now returned in the asset paid with, in a third signature: deposited back as sUSTRY, or
+  swapped back to USDC. If that isn't possible (deposits closed, or too small to swap), the user is
+  told it stays as USTRY.
+- Token failures inside trade and LP calls (not enough balance, frozen balance, no trustline, not
+  enough PT/YT) get a clear message instead of a vague one.

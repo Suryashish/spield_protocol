@@ -43,6 +43,29 @@ pub enum DataKey {
     /// always an upper bound on the current one — used to size a YT buy's split without an
     /// extra cross-contract read. Never used for pricing.
     LastFactor,
+    /// A fee-root / treasury-share change waiting out the governance timelock.
+    PendingFeeParams,
+}
+
+/// A scheduled fee change. Both values are replaced together when it is applied.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PendingFeeParams {
+    pub ln_fee_root: i128,
+    pub treasury_fee_share_bps: u32,
+    /// Earliest ledger timestamp `apply_fee_params` may run.
+    pub eta: u64,
+}
+
+pub fn pending_fee_params(env: &Env) -> Option<PendingFeeParams> {
+    env.storage().instance().get(&DataKey::PendingFeeParams)
+}
+
+pub fn set_pending_fee_params(env: &Env, p: Option<&PendingFeeParams>) {
+    match p {
+        Some(p) => env.storage().instance().set(&DataKey::PendingFeeParams, p),
+        None => env.storage().instance().remove(&DataKey::PendingFeeParams),
+    }
 }
 
 pub fn bump_instance(env: &Env) {

@@ -219,6 +219,24 @@ try {
   routeCheck('1. route strip: USTRY → PT, finished', r, ['USTRY', 'PT']);
   const ptBought = b1.pt - b0.pt;
 
+  // Steps 2–3 and Wd deposit into the series, which takes no deposits while its NAV is stale (a
+  // testnet relay nobody published to lately). Then the panel must refuse them up front, and the
+  // harness checks that instead of failing on the feed.
+  const entryOpen = (await retry(() => view(series.series, 'status'))).entry_open;
+  let ytBought = 0n;
+  if (!entryOpen) {
+    console.log('SKIP  2–3 and Wd: the series NAV is stale, so it takes no deposits right now');
+    await select('Sell', 'PT', 'sUSTRY');
+    await panel.locator('input').first().fill('1');
+    await page.waitForTimeout(1500);
+    const action = panel.getByRole('button', { name: /^(Buy|Sell) / });
+    pass(
+      'stale NAV: Sell PT → sUSTRY is refused before anything is signed',
+      !(await action.isEnabled()) && (await panel.innerText()).includes('not taking sUSTRY deposits'),
+    );
+    await panel.locator('input').first().fill('');
+  }
+  if (entryOpen) {
   // 2. Sell that PT for sUSTRY — sale, then deposit.
   b0 = b1;
   await select('Sell', 'PT', 'sUSTRY');
@@ -237,24 +255,43 @@ try {
   b1 = await balances();
   pass('3. buy YT with sUSTRY: YT received', b1.yt > b0.yt, `+${fmt(b1.yt - b0.yt)} YT`);
   pass('3. buy YT with sUSTRY: spent no more than the budget', b0.sustry - b1.sustry <= budget && b0.sustry - b1.sustry > 0n, `${fmt(b0.sustry - b1.sustry)} of ${fmt(budget)} sUSTRY`);
-  pass('3. unused allowance came back as USTRY, never lost', b1.ustry >= b0.ustry, `+${fmt(b1.ustry - b0.ustry)} USTRY`);
-  pass('3. two signatures, counted', r.seen.some((t) => t.includes('Signature 2 of 2')), r.seen.join(' | '));
+  // The withdrawal takes the whole max-in (it includes the slippage allowance); the unused part
+  // is deposited straight back, so the wallet ends with sUSTRY, not stray USTRY.
+  pass('3. unused allowance went back into sUSTRY: wallet USTRY unchanged', b1.ustry === b0.ustry, `USTRY ${fmt(b0.ustry)} → ${fmt(b1.ustry)}`);
+  pass('3. three signatures, counted', r.seen.some((t) => t.includes('Signature 2 of 3')) && r.seen.some((t) => t.includes('Signature 3 of 3')), r.seen.join(' | '));
   routeCheck('3. route strip: sUSTRY → USTRY → YT, finished', r, ['sUSTRY', 'USTRY', 'YT']);
-  const ytBought = b1.yt - b0.yt;
+  ytBought = b1.yt - b0.yt;
   const shown = r.seen.map((t) => /^Buy ([\d,.]+) YT for/.exec(t)).find(Boolean);
   const shownYt = shown ? Number(shown[1].replaceAll(',', '')) : NaN;
   pass('3. received exactly the YT the button showed (to 6 decimals)', Math.abs(shownYt - Number(ytBought) / 1e7) < 1e-6, `shown ${shownYt}, received ${fmt(ytBought)}`);
+  }
 
   // 4. Sell all of it for USDC — sale, then DEX swap (the app adds the USDC trustline if missing).
+  // With step 3 skipped, sell up to 1 YT the wallet already holds (YT sales need no fresh NAV).
   b0 = b1;
+  if (!entryOpen) ytBought = b0.yt < 10_000_000n ? b0.yt : 10_000_000n;
+  if (ytBought <= 0n) throw new Error('no YT to sell for step 4');
+  if (entryOpen) {
   await select('Sell', 'YT', 'USDC');
   r = await trade('sell-yt-usdc', fmt(ytBought));
   b1 = await balances();
   pass('4. sell YT → USDC: YT sold', b0.yt - b1.yt === ytBought);
   pass('4. sell YT → USDC: USDC received, wallet USTRY unchanged', b1.usdc > b0.usdc && b1.ustry === b0.ustry, `+${fmt(b1.usdc - b0.usdc)} USDC`);
   routeCheck('4. route strip: YT → USTRY → USDC, finished', r, ['YT', 'USTRY', 'USDC']);
+  } else {
+    // The USDC conversion is NAV-bounded too, so with a stale NAV sell for USTRY directly. The
+    // sale is still held to the reviewed quote less slippage.
+    console.log('SKIP  USDC routes (4 via USDC, 5, Wa, Wb): the NAV-bounded conversion waits for a fresh NAV');
+    await select('Sell', 'YT', 'USTRY');
+    r = await trade('sell-yt-ustry', fmt(ytBought));
+    b1 = await balances();
+    pass('4. sell YT → USTRY: YT sold, USTRY received', b0.yt - b1.yt === ytBought && b1.ustry > b0.ustry, `+${fmt(b1.ustry - b0.ustry)} USTRY`);
+    routeCheck('4. route strip: YT → USTRY, finished', r, ['YT', 'USTRY']);
+  }
 
   // 5. Buy PT with USDC — DEX swap, then buy.
+  let pt5 = ptBought;
+  if (entryOpen) {
   if (b1.usdc < 30_000_000n) {
     await topUpUsdc();
     await page.reload();
@@ -271,7 +308,8 @@ try {
   pass('5. buy PT with USDC: PT received, USTRY not left behind', b1.pt > b0.pt && b1.ustry === b0.ustry, `+${fmt(b1.pt - b0.pt)} PT`);
   pass('5. two signatures, counted', r.seen.some((t) => t.includes('Signature 2 of 2')), r.seen.join(' | '));
   routeCheck('5. route strip: USDC → USTRY → PT, finished', r, ['USDC', 'USTRY', 'PT']);
-  const pt5 = b1.pt - b0.pt;
+  pt5 = b1.pt - b0.pt;
+  }
 
   // 6. Sell that PT for USTRY — one signature.
   b0 = b1;
@@ -319,6 +357,8 @@ try {
   pass('W0. Unwrap: receiving USTRY switches the input back to sUSTRY', (await chip('Pay with')) === 'sUSTRY', await chip('Pay with'));
 
   // Wa. Wrap: buy USTRY with USDC — one DEX swap, no receipt.
+  b1 = await balances();
+  if (entryOpen) {
   b0 = await balances();
   if (b0.usdc < 10_000_000n) {
     await topUpUsdc();
@@ -347,6 +387,7 @@ try {
   pass('Wb. Unwrap USTRY → USDC: USDC received, receipts untouched', b1.usdc > b0.usdc && b1.sustry === b0.sustry, `+${fmt(b1.usdc - b0.usdc)} USDC`);
   pass('Wb. button named the action', r.seen.includes('Sell USTRY for USDC'), r.seen.join(' | '));
   routeCheck('Wb. route strip: USTRY → USDC, finished', r, ['USTRY', 'USDC']);
+  }
 
   // Wc. Unwrap: redeem sUSTRY for USTRY, one for one.
   b0 = b1;
@@ -369,13 +410,15 @@ try {
     `${await chip('Pay with')} → ${await chip('Receive in')}, route ${JSON.stringify(await routeNodes(card))}`,
   );
 
-  // Wd. Wrap: USTRY into sUSTRY, one for one.
+  // Wd. Wrap: USTRY into sUSTRY, one for one (a series deposit: needs a fresh NAV).
+  if (entryOpen) {
   b0 = b1;
   await pick('Pay with', 'USTRY');
   r = await run(card, 'wrap-ustry-sustry', '0.5');
   b1 = await balances();
   pass('Wd. Wrap USTRY → sUSTRY: exactly one for one', b0.ustry - b1.ustry === 5_000_000n && b1.sustry - b0.sustry === 5_000_000n, `-${fmt(b0.ustry - b1.ustry)} USTRY, +${fmt(b1.sustry - b0.sustry)} sUSTRY`);
   routeCheck('Wd. route strip: USTRY → sUSTRY, finished', r, ['USTRY', 'sUSTRY']);
+  }
 
   pass('no page errors', errors.length === 0, errors.join(' | '));
 } finally {
