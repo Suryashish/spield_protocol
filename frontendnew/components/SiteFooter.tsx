@@ -1,6 +1,5 @@
 "use client";
 
-import { useRef } from "react";
 import Link from "next/link";
 import { useInView } from "@/lib/useInView";
 import { ArrowRight } from "@/components/icons";
@@ -8,8 +7,7 @@ import BrandMark from "@/components/BrandMark";
 import { NETWORK } from "@/lib/series";
 import { SITE } from "@/lib/seo/site";
 import { useEdition } from "@/components/edition/Edition";
-import { StoneFilter } from "@/components/devcon/StoneTitle";
-import { useBakedSvg } from "@/components/devcon/useBakedSvg";
+import Baked from "@/components/devcon/Baked";
 
 /**
  * The closing plate: the directory, then SPIELD cut into the floor at
@@ -80,11 +78,6 @@ export default function SiteFooter() {
   /* One footer for every page. On the new vision the monument is cut in
      the same stone as the hero headline; everything else is unchanged. */
   const stone = useEdition().edition === "devcon";
-  /* the stone monument is drawn once to a bitmap when the page is idle,
-     since Safari re-runs its filter on every repaint (useBakedSvg) */
-  const stoneRef = useRef<SVGSVGElement>(null);
-  useBakedSvg(stoneRef, { after: 3000 });
-
   /* Two triggers, not one. The footer is over a thousand pixels tall, so
      a single observer on it would fire the whole cascade the moment its
      top edge appeared — and the monument would be long settled before it
@@ -203,21 +196,10 @@ export default function SiteFooter() {
                 /* headroom above the ascenders: the fade below is a mask,
                    and a mask clips to the box, so the stone's key and
                    bloom have to fit inside it */
-                <svg ref={stoneRef} viewBox="0 -40 860 300">
-                  <defs>
-                    <StoneFilter id="footer-stone" fat={3} key1={3.5} key2={5} bloom={16} grain={0.05} />
-                  </defs>
-                  <text
-                    x="430"
-                    y="196"
-                    textAnchor="middle"
-                    fill="#fff"
-                    filter="url(#footer-stone)"
-                    style={{ fontFamily: "var(--ff-display)", fontWeight: 700, fontSize: 262, letterSpacing: "-0.035em" }}
-                  >
-                    Spield
-                  </text>
-                </svg>
+                /* the stone is a filter, rendered ahead of time and shown
+                   as an image, since Safari re-runs a filter on every
+                   paint (devcon/Baked.tsx) */
+                <Baked name="stone-footer" className="footer-stone" sizes="92vw" />
               ) : (
                 "Spield"
               )}

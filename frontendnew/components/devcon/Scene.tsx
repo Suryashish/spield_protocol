@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useRef } from "react";
+import Baked from "./Baked";
 
 /**
  * The sky around the world, after the DevCon banners: a faint band of the
@@ -134,36 +135,11 @@ function Glint({ className }: { className: string }) {
 /* ---------- a small second moon, setting behind the first ---------- */
 
 export function Moonlet({ className = "", depth }: { className?: string; depth: number }) {
-  /* rendered more than once, so its gradient and filter ids are its own */
-  const id = useId().replace(/:/g, "");
+  /* lit from the sunrise on the big world's crown, below and inward; the
+     rock on it is a filter, rendered ahead of time (Baked.tsx) */
   return (
     <div className={`vh-moonlet ${className}`.trim()} data-depth={depth} aria-hidden="true">
-      <svg viewBox="0 0 100 100">
-        <defs>
-          {/* lit from the sunrise on the big world's crown: below and inward */}
-          <radialGradient id={`${id}b`} cx="0.66" cy="0.7" r="0.75">
-            <stop offset="0" stopColor="#202020" />
-            <stop offset="0.45" stopColor="#0b0b0b" />
-            <stop offset="1" stopColor="#020202" />
-          </radialGradient>
-          <linearGradient id={`${id}r`} x1="0.2" y1="0.15" x2="0.85" y2="0.9">
-            <stop offset="0.45" stopColor="#fff" stopOpacity="0" />
-            <stop offset="1" stopColor="#fff" stopOpacity="0.9" />
-          </linearGradient>
-          <filter id={`${id}t`} x="0" y="0" width="1" height="1">
-            <feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="3" seed="8" />
-            <feDiffuseLighting surfaceScale="1.6" lightingColor="#fff">
-              <feDistantLight azimuth="45" elevation="35" />
-            </feDiffuseLighting>
-          </filter>
-          <clipPath id={`${id}c`}>
-            <circle cx="50" cy="50" r="48" />
-          </clipPath>
-        </defs>
-        <circle cx="50" cy="50" r="48" fill={`url(#${id}b)`} />
-        <rect width="100" height="100" filter={`url(#${id}t)`} clipPath={`url(#${id}c)`} opacity="0.07" />
-        <circle cx="50" cy="50" r="47.6" fill="none" stroke={`url(#${id}r)`} strokeWidth="0.8" />
-      </svg>
+      <Baked name="moon" sizes="110px" />
     </div>
   );
 }

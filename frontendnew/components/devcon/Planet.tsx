@@ -1,15 +1,15 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useBakedFilter, useBakedSvg } from "./useBakedSvg";
+import Baked from "./Baked";
 
 /**
  * The world the new vision stands on: a sphere far wider than the screen,
  * so only its crown shows, with the stone of its surface catching light at
  * the top and falling away into night with stars across it.
  *
- * Two layers. The SVG is the body, its rock and its atmosphere, and it is
- * opaque black inside the circle, so the headline sinks behind the horizon
+ * Two layers. The picture is the body, its rock and its atmosphere, and it
+ * is opaque black inside the circle, so the headline sinks behind the horizon
  * as the page scrolls. The limb is feathered rather than cut, with a wide
  * haze beyond it, so the world sits in the sky instead of on top of it.
  * The canvas over it is the starfield, drawn only inside the circle: dust
@@ -19,102 +19,24 @@ import { useBakedFilter, useBakedSvg } from "./useBakedSvg";
  * composites it and redraws the sparkles.
  */
 export default function Planet() {
-  /* Drawn once to a bitmap after the arrival: Safari re-runs the rock
-     filter and all four masks on the CPU for every tile of this layer it
-     paints (useBakedSvg.ts). Only the lit crown is baked, down to y 420,
-     which holds the haze, the limb and all of the rock; below that the
-     world is plain black with its limb off the sides of the screen, so a
-     plain black disc (`.svg-keep`) stands in for it. If the crown is too
-     large to bake on this screen, the rock alone is baked instead. */
-  const ref = useRef<SVGSVGElement>(null);
-  useBakedSvg(ref, { after: 2700, font: false, region: [-60, -60, 1120, 480] });
-  useBakedFilter(ref, { after: 3300 });
+  /* The lit crown (haze, limb and rock, down to y 420) is rendered ahead of
+     time by scripts/bake-night-art.mjs and shown as an image: Safari re-runs
+     the rock filter and its masks on the CPU on every paint (Baked.tsx).
+     Below the crown the world is plain black with its limb off the sides
+     of the screen, so a plain black disc stands in for it, overlapping the
+     picture by one unit so the two never show a seam. */
   return (
     <>
-      <svg ref={ref} className="vp" viewBox="0 0 1000 1000" aria-hidden="true">
+      <svg className="vp" viewBox="0 0 1000 1000" aria-hidden="true">
         <defs>
-          {/* only the crown is ever lit, so the rock is computed for the top
-              of the sphere alone and not across a 2000px square */}
-          <filter id="vp-rock" x="0" y="0" width="1" height="0.4" colorInterpolationFilters="sRGB">
-            <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="4" seed="4" result="noise" />
-            <feDiffuseLighting in="noise" surfaceScale="3.2" diffuseConstant="1.2" lightingColor="#ffffff">
-              <feDistantLight azimuth="270" elevation="38" />
-            </feDiffuseLighting>
-          </filter>
-          <radialGradient id="vp-band" cx="500" cy="500" r="500" gradientUnits="userSpaceOnUse">
-            <stop offset="0.84" stopColor="#fff" stopOpacity="0" />
-            <stop offset="0.95" stopColor="#fff" stopOpacity="0.45" />
-            <stop offset="0.985" stopColor="#fff" stopOpacity="0.6" />
-            <stop offset="1" stopColor="#fff" stopOpacity="0.2" />
-          </radialGradient>
-          <radialGradient id="vp-cap" cx="500" cy="0" r="300" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="#fff" stopOpacity="0.95" />
-            <stop offset="0.45" stopColor="#fff" stopOpacity="0.22" />
-            <stop offset="1" stopColor="#fff" stopOpacity="0" />
-          </radialGradient>
-          <mask id="vp-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000">
-            <circle cx="500" cy="500" r="500" fill="url(#vp-band)" />
-            <circle cx="500" cy="500" r="500" fill="url(#vp-cap)" />
-          </mask>
-          {/* and the whole lit region dies out above the bottom of the rock
-              filter, so its edge is never seen */}
-          <linearGradient id="vp-fall" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#fff" />
-            <stop offset="0.2" stopColor="#fff" stopOpacity="0.55" />
-            <stop offset="0.37" stopColor="#fff" stopOpacity="0" />
-          </linearGradient>
-          <mask id="vp-fade" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000">
-            <rect width="1000" height="1000" fill="url(#vp-fall)" />
-          </mask>
-          {/* the limb is feathered, not cut: the body and its rock fade out
-              over the last sliver of the radius, so the edge dissolves into
-              the haze outside it instead of standing as a hard line */}
-          <radialGradient id="vp-limb" cx="500" cy="500" r="500" gradientUnits="userSpaceOnUse">
-            <stop offset="0.975" stopColor="#fff" />
-            <stop offset="1" stopColor="#fff" stopOpacity="0" />
-          </radialGradient>
-          <mask id="vp-edge" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000">
-            <circle cx="500" cy="500" r="500" fill="url(#vp-limb)" />
-          </mask>
-          {/* atmosphere: a wide, faint haze beyond the limb, strongest at
-              the crown where the light is, gone down the sides */}
-          <radialGradient id="vp-haze" cx="500" cy="500" r="560" gradientUnits="userSpaceOnUse">
-            <stop offset="0.86" stopColor="#fff" stopOpacity="0.16" />
-            <stop offset="0.9" stopColor="#fff" stopOpacity="0.07" />
-            <stop offset="0.95" stopColor="#fff" stopOpacity="0.02" />
-            <stop offset="1" stopColor="#fff" stopOpacity="0" />
-          </radialGradient>
-          <linearGradient id="vp-haze-fall" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#fff" />
-            <stop offset="0.35" stopColor="#fff" stopOpacity="0.35" />
-            <stop offset="0.6" stopColor="#fff" stopOpacity="0" />
-          </linearGradient>
-          {/* the plain disc below the baked crown; one unit of overlap so
-              the two never show a seam */}
           <clipPath id="vp-below">
             <rect x="-100" y="419" width="1200" height="700" />
           </clipPath>
-          <mask id="vp-haze-mask" maskUnits="userSpaceOnUse" x="-100" y="-100" width="1200" height="1200">
-            <rect x="-100" y="-100" width="1200" height="1200" fill="url(#vp-haze-fall)" />
-          </mask>
         </defs>
-
-        <circle className="svg-keep" cx="500" cy="500" r="500" fill="#000" clipPath="url(#vp-below)" />
-        <circle cx="500" cy="500" r="560" fill="url(#vp-haze)" mask="url(#vp-haze-mask)" />
-        <g mask="url(#vp-edge)">
-          <circle cx="500" cy="500" r="500" fill="#000" />
-          <g mask="url(#vp-fade)">
-            <rect
-              width="1000"
-              height="1000"
-              filter="url(#vp-rock)"
-              mask="url(#vp-mask)"
-              opacity="0.72"
-              data-bake="0 0 1000 400"
-            />
-          </g>
-        </g>
+        <circle cx="500" cy="500" r="500" fill="#000" clipPath="url(#vp-below)" />
       </svg>
+      {/* 1.12 x the sphere's 118vw */}
+      <Baked name="planet-crown" className="vp-crown" sizes="133vw" priority />
       <Dust />
     </>
   );
