@@ -8,6 +8,7 @@ import {
   readUstry,
   ustryContracts,
   writeUstry,
+  syncIfBehind,
   entitlement,
   ustryErrorFormatter,
   type UstrySnapshot,
@@ -178,15 +179,18 @@ export function useUstryDashboard() {
   }
   async function transfer(token: 'receipt' | 'pt' | 'yt', recipient: string, amount: bigint) {
     if (!address) return false;
-    return run('Transfer ' + token, () =>
-      writeContract(
+    return run('Transfer ' + token, async () => {
+      // A YT transfer settles both sides on the series' stored state. Fold any published NAV
+      // first, or the yield the sender already earned moves to the recipient.
+      if (token === 'yt') await syncIfBehind(activeSeries, address);
+      return writeContract(
         address,
         c[token],
         'transfer',
         [addr(address), addr(recipient), i128(amount)],
         ustryErrorFormatter(c),
-      ),
-    );
+      );
+    });
   }
   async function finalize() {
     if (!address) return false;

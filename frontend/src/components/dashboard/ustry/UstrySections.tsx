@@ -834,7 +834,9 @@ export function UstryYield({ model: m }: Props) {
                 : m.data?.cannotSettle
                   ? 'Locked: series cannot settle'
                   : m.claimable > 0n
-                  ? `Claim ${units(m.claimable)} USTRY`
+                  ? m.data?.synced === false
+                    ? `Sync NAV & claim ${units(m.claimable)} USTRY (2 signatures)`
+                    : `Claim ${units(m.claimable)} USTRY`
                   : 'Nothing to claim yet'}
           </Button>
         </CardContent>

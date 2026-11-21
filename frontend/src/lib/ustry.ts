@@ -37,6 +37,10 @@ export type UstrySnapshot = {
   fresh: boolean;
   /** Whether `finalize` would succeed now. */
   finalizable: boolean;
+  /** v2: the series' stored state already includes every NAV print the feed has published.
+   *  When false, `state` (a simulated fold) is ahead of what a claim would pay on chain, so the
+   *  claim flow submits a permissionless `sync` first. Always true for Series 1. */
+  synced: boolean;
   /** Whether exits (combine, claim, YT transfer) need a fresh NAV. True only for Series 1. */
   exitsNeedNav: boolean;
   /** Deposit ceiling on receipts + backing, token units. */
@@ -54,6 +58,7 @@ type V2Status = {
   entry_open: boolean;
   boundary_seen: boolean;
   finalizable: boolean;
+  synced: boolean;
 };
 /** SEP-40 `Asset::Stellar(address)`, the key both RedStone and spield-ustry-nav use. */
 const sep40Asset = (contract: string) =>
@@ -145,6 +150,7 @@ async function readUstryV2(
     entryOpen: status.entry_open,
     fresh: status.fresh,
     finalizable: status.finalizable,
+    synced: status.synced || status.state.finalized,
     exitsNeedNav: false,
     cap: BigInt(cfg.cap ?? capUnits(c)),
     // v2 finalizes after the grace period without the feed, so it can always settle.
@@ -212,6 +218,7 @@ export async function readUstry(
       !syncError && fresh && !cfg.paused && now < series.expiry && latest.price >= state.high_water,
     fresh,
     finalizable: state.finalized && !stored.finalized,
+    synced: true,
     exitsNeedNav: true,
     cap: capUnits(c),
     cannotSettle,
@@ -235,7 +242,26 @@ export async function writeUstry(
     )
   )
     throw new Error('Unsupported USTRY action.');
+  // `claim_yield` pays from the series' *stored* state, which only moves when someone calls
+  // `sync()` (or trades). Mainnet has no relay doing that, so fold the feed first; otherwise the
+  // claim pays less than the app shows (proper-test-of-ustry.md MN-M1).
+  if (method === 'claim_yield') await syncIfBehind(series, wallet);
   return writeContract(wallet, c.series, method, args, ustryErrorFormatter(c));
+}
+
+/**
+ * v2 only: if the series' stored state lags the NAV feed, submit the permissionless `sync()`
+ * (one extra wallet signature). Needed before anything that settles YT on the stored state —
+ * a claim pays more afterwards, and a YT transfer would otherwise hand the unfolded yield to the
+ * recipient. Returns the sync transaction hash, or null when nothing was needed.
+ */
+export async function syncIfBehind(series: SeriesConfig, wallet: string): Promise<string | null> {
+  const c = ustryContracts(series);
+  if (c.version !== 2) return null;
+  const status = await readContract<V2Status>(c.series, 'status');
+  if (status.synced || status.state.finalized) return null;
+  const { hash } = await writeContract(wallet, c.series, 'sync', [], ustryErrorFormatter(c));
+  return hash;
 }
 /** USD face a split of `tokens` USTRY mints at `factor`, rounded down as the contract does. */
 export function faceFor(tokens: bigint, factor: bigint): bigint {

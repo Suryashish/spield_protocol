@@ -240,10 +240,14 @@ export async function slippageBound(
   if (quoted <= 0n) throw new Error('No quote: the pool cannot fill this size right now.');
   if (kind === 'buy_yt') {
     // Exact output: simulate with a generous ceiling to learn the true cost, then bound it.
-    const ceiling = quoted + (quoted * 2_000n) / 10_000n + 1n;
+    // `buy_yt_exact_out` pulls the whole ceiling before refunding, so it can never exceed what
+    // the wallet holds (the token would refuse with #10 before any market logic ran).
+    const held = await walletUstry(market, wallet);
+    const ceiling = clampToHeld(quoted + (quoted * 2_000n) / 10_000n + 1n, held);
     const simulated = await simulateCall(market, ENTRY.buy_yt, [addr(wallet), i128(amount), i128(ceiling), u32(0)], wallet);
     const expected = simulated && simulated > 0n ? simulated : quoted;
-    return { expected, bound: expected + (expected * slippageBps) / 10_000n + 1n };
+    if (expected > held) throw new Error(NOT_ENOUGH_USTRY);
+    return { expected, bound: clampToHeld(expected + (expected * slippageBps) / 10_000n + 1n, held) };
   }
   const simulated = await simulateCall(market, ENTRY[kind], [addr(wallet), i128(amount), i128(0n), u32(0)], wallet);
   const expected = simulated && simulated > 0n ? simulated : quoted;
@@ -258,13 +262,29 @@ export async function writeTrade(
   bound: bigint,
 ) {
   const market = activeMarket(series);
+  // `max_asset_in` is pulled in full before the refund, so it must fit the wallet. A smaller
+  // ceiling is still safe: the contract refuses (#81) if the real cost is above it.
+  let limit = bound;
+  if (kind === 'buy_yt') {
+    const held = await walletUstry(market, wallet);
+    if (held <= 0n) throw new Error(NOT_ENOUGH_USTRY);
+    limit = clampToHeld(bound, held);
+  }
   return writeContract(
     wallet,
     market,
     ENTRY[kind],
-    [addr(wallet), i128(amount), i128(bound), u32(0)],
+    [addr(wallet), i128(amount), i128(limit), u32(0)],
     marketErrorFormatter,
   );
+}
+
+const NOT_ENOUGH_USTRY = 'Not enough USTRY in your wallet for this YT size. Try a smaller amount.';
+const clampToHeld = (x: bigint, held: bigint) => (x > held ? held : x);
+/** The wallet's balance of the market's USTRY leg, read from the market's own asset binding. */
+async function walletUstry(market: string, wallet: string): Promise<bigint> {
+  const asset = await readContract<string>(market, 'asset_token');
+  return readContract<bigint>(asset, 'balance', [addr(wallet)]);
 }
 
 export async function writeAddLiquidity(
