@@ -2,7 +2,12 @@
 //
 //   node deploy_ustry_v2.mjs testnet --admin alice425 --publisher ustry-publisher --label series-2
 //   node deploy_ustry_v2.mjs testnet --admin alice425 --publisher ustry-publisher --label fixture --fixture
-//   node deploy_ustry_v2.mjs mainnet --admin <key> --label series-1 --confirm-mainnet
+//   node deploy_ustry_v2.mjs mainnet --admin <key> --label series-1 --confirm-mainnet \
+//                              --handoff-admin <multisig G…>
+//
+// Mainnet requires `--handoff-admin`: an account no single key controls. The deploy key proposes
+// it as admin after verification; the multisig then accepts with `ustry_admin_accept.mjs`. Every
+// contract's on-chain code hash is checked against the local build before anything is handed over.
 //
 // Resumable: each step is journalled (privately, under ~/.spield) before the next starts, so a
 // crash never deploys a second copy. The result is verified on chain, then written to
@@ -14,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fetchNav } from './ustry_nav.mjs';
-import { address, client, json, keypair, stellarAsset, u32 } from './ustry_v2.mjs';
+import { address, client, json, keypair, multisigReport, stellarAsset, u32 } from './ustry_v2.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -32,7 +37,19 @@ if (!adminKey || !label) throw new Error('--admin and --label are required');
 if (network === 'mainnet' && !flag('confirm-mainnet'))
   throw new Error('Mainnet deploys spend real XLM: pass --confirm-mainnet once you have reviewed the plan');
 if (network === 'mainnet' && fixture) throw new Error('Fixtures are testnet-only');
+// The deploying key is a hot key. On mainnet the series is handed to a multisig right after it is
+// verified (proper-test-of-ustry.md M-3): propose here, `ustry_admin_accept.mjs` to accept.
+const handoff = arg('handoff-admin');
+if (handoff && !/^G[A-Z2-7]{55}$/.test(handoff)) throw new Error('--handoff-admin must be a G… account');
+if (network === 'mainnet' && !handoff && !flag('single-key-admin'))
+  throw new Error('Mainnet needs --handoff-admin <multisig G…> (or --single-key-admin to accept the risk)');
 const c = client(network);
+if (handoff) {
+  const report = multisigReport(await c.account(handoff));
+  console.log(`handoff admin ${handoff}: ${report.reason}`);
+  if (!report.ok && network === 'mainnet')
+    throw new Error(`--handoff-admin is not a usable multisig: ${report.reason}`);
+}
 const p = c.profile;
 const admin = keypair(adminKey);
 
@@ -108,7 +125,8 @@ if (!j.bound) {
 const cfg = await c.view(series, 'config');
 const status = await c.view(series, 'status');
 const checks = {
-  admin: cfg.admin === admin.publicKey(),
+  // A re-run after the multisig accepted sees the multisig as admin.
+  admin: cfg.admin === admin.publicKey() || (!!handoff && cfg.admin === handoff),
   asset: cfg.asset === p.asset,
   oracle: cfg.oracle === oracle,
   expiry: Number(cfg.expiry) === j.expiry,
@@ -127,8 +145,27 @@ for (const [kind, id] of tokens.entries()) {
   checks[`token${kind}`] =
     (await c.view(id, 'series')) === series && Number(await c.view(id, 'kind')) === kind;
 }
+// Every contract must run exactly the code built here. `bind_tokens` only checks what a token
+// says about itself, so a wrong token binary would pass every check above (M-3).
+checks.seriesCode = (await c.contractInfo(series)).wasmHash === hash('spield_ustry_series');
+for (const [kind, id] of tokens.entries())
+  checks[`token${kind}Code`] = (await c.contractInfo(id)).wasmHash === hash('spield_rwa_token');
+if (p.oracleWasm) checks.oracleCode = (await c.contractInfo(oracle)).wasmHash === p.oracleWasm;
+else if (!p.oracle) checks.oracleCode = (await c.contractInfo(oracle)).wasmHash === hash('spield_ustry_nav');
 console.log(json({ checks }));
 if (!Object.values(checks).every(Boolean)) throw new Error('On-chain verification failed');
+
+// Hand the series to the multisig. It gains nothing until it calls accept_admin itself.
+if (handoff && cfg.admin !== handoff) {
+  const pending = await c.view(series, 'pending_admin');
+  if (pending !== handoff) {
+    const r = await c.send(admin, series, 'propose_admin', [address(handoff)]);
+    console.log(`propose_admin(${handoff}): ${r.hash}`);
+  }
+  j.handoff = handoff;
+  save();
+  console.log(`Next: node ustry_admin_accept.mjs ${network} --contract ${series} --admin ${handoff}`);
+}
 
 const out = {
   version: 2,
@@ -146,6 +183,8 @@ const out = {
   maxAprBps: params.max_apr_bps,
   cap: params.cap,
   window: params.window,
+  // The multisig the admin role was proposed to (accepted separately with ustry_admin_accept.mjs).
+  ...(handoff ? { adminHandoff: handoff } : {}),
   wasm: {
     series: hash('spield_ustry_series'),
     token: hash('spield_rwa_token'),

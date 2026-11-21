@@ -28,6 +28,8 @@ export const PROFILES = Object.freeze({
     params: { max_age: 46_800, grace: 3 * 86_400, max_apr_bps: 2_000, cap: '10000000000', window: 16 },
     nav: { min_interval: 3_600, max_move_bps: 500 },
     term: 30 * 86_400,
+    oracleWasm: null, // our own spield-ustry-nav; its hash is recorded at deploy
+    horizon: 'https://horizon-testnet.stellar.org',
   },
   mainnet: {
     rpc: 'https://mainnet.sorobanrpc.com',
@@ -36,9 +38,20 @@ export const PROFILES = Object.freeze({
     // Genuine USTRY SAC and RedStone's SEP-40 wrapper, as verified in research/ustry/README.md.
     asset: 'CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR',
     oracle: 'CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF',
-    params: { max_age: 46_800, grace: 7 * 86_400, max_apr_bps: 2_000, cap: '10000000000', window: 16 },
+    // Guarded-launch profile (proper-test-of-ustry.md §8.6):
+    //  * max_apr_bps 800 — a bad RedStone print can move at most ~0.36% of PT principal to YT on a
+    //    30-day term (2000 allowed 1.32%). USTRY NAV grows ~3.6%/yr, so 8% leaves 2x headroom.
+    //  * max_age 90,000 s (25 h) — RedStone's 12 h heartbeat lands at 43,210–43,220 s, so 13 h left
+    //    only ~1 h before one late print closed entry. A stale split is zero-sum within the
+    //    splitter's own PT/YT, so the wider window costs other holders nothing.
+    //  * cap 1,000 USTRY. Raise only together with pool depth (MN-L2).
+    params: { max_age: 90_000, grace: 7 * 86_400, max_apr_bps: 800, cap: '10000000000', window: 16 },
     nav: null,
     term: 30 * 86_400,
+    // RedStone SEP-40 wrapper code as verified on 2026-10-25 and again on 2026-11-21. The keeper
+    // alerts if it changes: the owner can swap it without a timelock.
+    oracleWasm: '5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a',
+    horizon: 'https://horizon.stellar.org',
   },
 });
 
@@ -173,5 +186,70 @@ export function client(network) {
     ).then((r) => r.json());
     return Math.floor(Date.parse(tx.closed_at) / 1000);
   }
-  return { server, view, send, invoke, upload, create, ledgerTime, profile: p };
+  /**
+   * The code a contract is actually running, read from its on-chain instance entry, plus how long
+   * that entry lives. `{ wasmHash: hex, liveUntil: ledger, latest: ledger }`.
+   */
+  async function contractInfo(contractId) {
+    await checkNetwork();
+    const key = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: new Address(contractId).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        // A value in some stellar-base builds, a factory in others.
+        durability:
+          typeof xdr.ContractDataDurability.persistent === 'function'
+            ? xdr.ContractDataDurability.persistent()
+            : xdr.ContractDataDurability.persistent,
+      }),
+    );
+    const r = await server.getLedgerEntries(key);
+    const e = r.entries?.[0];
+    if (!e) throw new Error(`${contractId}: no contract instance on chain`);
+    // stellar-sdk ≥17 exposes XDR as plain properties (`.value`, `.instance`, `.wasmHash`);
+    // older builds use accessor methods. Support both so an SDK bump cannot silently skip this.
+    let wasmHash;
+    if (typeof e.val.contractData === 'function') {
+      const exe = e.val.contractData().val().instance().executable();
+      if (exe.switch().name !== 'contractExecutableWasm')
+        throw new Error(`${contractId}: not a WASM contract (${exe.switch().name})`);
+      wasmHash = Buffer.from(exe.wasmHash()).toString('hex');
+    } else {
+      const exe = e.val.value?.val?.instance?.executable;
+      if (!exe?.wasmHash) throw new Error(`${contractId}: not a WASM contract (${exe?.type ?? 'unknown'})`);
+      wasmHash = Buffer.from(exe.wasmHash.value ?? exe.wasmHash).toString('hex');
+    }
+    if (!/^[0-9a-f]{64}$/.test(wasmHash)) throw new Error(`${contractId}: unreadable code hash`);
+    return {
+      wasmHash,
+      liveUntil: e.liveUntilLedgerSeq,
+      latest: r.latestLedger,
+    };
+  }
+  /** Horizon account record, or null if the account does not exist. */
+  async function account(g) {
+    const res = await fetch(`${p.horizon}/accounts/${g}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Horizon ${res.status} for ${g}`);
+    return res.json();
+  }
+  return { server, view, send, invoke, upload, create, ledgerTime, contractInfo, account, profile: p };
+}
+
+/**
+ * Whether a Horizon account record is a real multisig for Soroban admin calls: no single key can
+ * reach the medium threshold (which `require_auth` on a source/classic account uses), and at least
+ * two keys can. Returns `{ ok, reason, signers, threshold }`.
+ */
+export function multisigReport(acct) {
+  if (!acct) return { ok: false, reason: 'account does not exist' };
+  const signers = (acct.signers ?? []).filter((s) => s.weight > 0);
+  const threshold = Math.max(1, acct.thresholds?.med_threshold ?? 0);
+  const heaviest = Math.max(0, ...signers.map((s) => s.weight));
+  const total = signers.reduce((n, s) => n + s.weight, 0);
+  if (signers.length < 2) return { ok: false, reason: `${signers.length} active signer(s)`, signers, threshold };
+  if (heaviest >= threshold)
+    return { ok: false, reason: `one key (weight ${heaviest}) meets the medium threshold ${threshold}`, signers, threshold };
+  if (total < threshold) return { ok: false, reason: `signers total ${total} < threshold ${threshold}: unusable`, signers, threshold };
+  return { ok: true, reason: `${signers.length} signers, medium threshold ${threshold}`, signers, threshold };
 }
