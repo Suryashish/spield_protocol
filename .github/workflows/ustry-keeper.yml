@@ -54,10 +54,16 @@ jobs:
         run: |
           if [ "$DRY_RUN" = "true" ]; then
             node ustry_keeper.mjs "$NETWORK" --dry-run
-          else
-            if [ -z "$USTRY_KEEPER_SECRET" ]; then
-              echo "::error::Set the USTRY_KEEPER_SECRET secret (a fee-paying key, not an admin)."
+          elif [ -z "$USTRY_KEEPER_SECRET" ]; then
+            # No key yet. That is fine until a series exists on this network (before the mainnet
+            # launch there is nothing to keep), so check and report instead of failing every run.
+            if ls ../../../frontend/src/lib/ustry-v2-"$NETWORK"-*.json >/dev/null 2>&1; then
+              echo "::error::A $NETWORK USTRY series is deployed but USTRY_KEEPER_SECRET is not set: nothing is syncing or finalizing it."
+              node ustry_keeper.mjs "$NETWORK" --dry-run || true
               exit 1
             fi
+            echo "::notice::No $NETWORK USTRY series deployed yet; set USTRY_KEEPER_SECRET before the launch."
+            node ustry_keeper.mjs "$NETWORK" --dry-run
+          else
             node ustry_keeper.mjs "$NETWORK" --key env:USTRY_KEEPER_SECRET
           fi
