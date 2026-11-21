@@ -82,6 +82,18 @@ const nextConfig: NextConfig = {
         source: "/:path*.(woff2|png|svg|jpg|jpeg|webp|avif|ico|mp4)",
         headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
       },
+      {
+        /* The signed series list @spield/sdk loads at startup (written by
+           sdk/scripts/series-registry.mjs). Any dApp origin must be able to
+           read it, and a newly launched series should reach apps within
+           minutes, so it is CORS-open and short-cached. The SDK verifies the
+           signature itself, so caching or a proxy cannot alter the list. */
+        source: "/sdk/:file*.json",
+        headers: [
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cache-Control", value: "public, max-age=300, must-revalidate" },
+        ],
+      },
     ];
   },
 };
