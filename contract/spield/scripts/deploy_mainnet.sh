@@ -366,11 +366,26 @@ q_upload() {  # q_upload <contract> -> XLM, the mainnet-quoted max upload fee
     *)        echo 55 ;;   # unknown: assume the largest
   esac
 }
-# Sum what is still owed. A contract already in the state file is already paid for.
+# PINNED_WASM_DIR: deploy a new series from bytes that are ALREADY installed on mainnet (for example
+# the Series 2 WASMs fetched back with `stellar contract fetch --id`). The CLI then prints
+# "Skipping install because wasm already installed" and deploys by hash, so the 214.6 XLM of uploads
+# that Series 2 paid on 2026-10-11 is not paid again. Rebuilding from source instead produces new
+# hashes whenever the source or toolchain moved, and re-uploads all six.
+PINNED_WASM_DIR="${PINNED_WASM_DIR:-}"
+pinned_installed() {  # pinned_installed <contract> -> 0 if its pinned WASM is live on chain
+  [ -n "$PINNED_WASM_DIR" ] && [ -f "$PINNED_WASM_DIR/spield_$1.wasm" ] || return 1
+  local _h; _h=$(shasum -a 256 "$PINNED_WASM_DIR/spield_$1.wasm" | cut -c1-64)
+  stellar contract fetch --wasm-hash "$_h" "${NET_ARGS[@]}" -o /dev/null >/dev/null 2>&1
+}
+# Sum what is still owed. A contract already in the state file is already paid for, and so is a
+# pinned WASM that is already installed.
 _remaining=0
 for _c in sr:SR strategy:STRATEGY yield:YIELD srmarket:SRMARKET srvault:SRVAULT srrouter:SRROUTER; do
   _name="${_c%%:*}"; _var="${_c##*:}"
-  [ -z "${!_var:-}" ] && _remaining=$(( _remaining + $(q_upload "$_name") ))
+  if [ -z "${!_var:-}" ]; then
+    if pinned_installed "$_name"; then echo "    $_name: pinned WASM already on chain, no upload owed"
+    else _remaining=$(( _remaining + $(q_upload "$_name") )); fi
+  fi
 done
 # + deploys, inits, the PT SAC and classic ops (measured: a deploy is 0.038 XLM,
 # an invoke 0.002), + 2 XLM of reserves, + margin.
@@ -518,9 +533,14 @@ save_state BLEND_POOL "$BLEND_POOL"
 save_state USDC_SAC "$USDC_SAC"
 
 # ─── [1/9] Build ─────────────────────────────────────────────────────────────────────────────────
-echo "==> [1/9] Building + optimizing WASMs..."
-stellar contract build --optimize >/dev/null
-WASM_DIR="target/wasm32v1-none/release"
+if [ -n "$PINNED_WASM_DIR" ]; then
+  echo "==> [1/9] Using pinned WASMs from $PINNED_WASM_DIR (no build)"
+  WASM_DIR="$PINNED_WASM_DIR"
+else
+  echo "==> [1/9] Building + optimizing WASMs..."
+  stellar contract build --optimize >/dev/null
+  WASM_DIR="target/wasm32v1-none/release"
+fi
 pick_wasm() { if [ -f "$1.optimized.wasm" ]; then echo "$1.optimized.wasm"; else echo "$1.wasm"; fi; }
 SR_WASM=$(pick_wasm "$WASM_DIR/spield_sr")
 STRAT_WASM=$(pick_wasm "$WASM_DIR/spield_strategy")
