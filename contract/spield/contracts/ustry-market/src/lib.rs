@@ -306,6 +306,13 @@ impl UstryMarket {
     /// anchor is dynamic, **any** ratio opens the pool at the configured rate. Later LPs mint
     /// `min(by_pt, by_asset)` and pass `min_shares` as their slippage bound (0 = the pool's own
     /// 0.1% ratio band).
+    ///
+    /// **Opening the pool needs the admin's signature as well as the LP's, and a ratio inside the
+    /// safe band.** `MINIMUM_LIQUIDITY` locks a sliver of the first deposit's ratio in the pool for
+    /// ever, so a hostile first deposit at an extreme ratio would leave the market permanently
+    /// untradeable (proper-test-of-ustry.md M-1; ustry-fixes-2026-11-17.md #2). The two checks are
+    /// independent: the band also protects an admin seed from a fat-fingered ratio. Every later
+    /// deposit is permissionless.
     pub fn add_liquidity(
         env: Env,
         lp: Address,
@@ -324,6 +331,10 @@ impl UstryMarket {
 
         let (user_shares, total_shares_to_add, actual_pt, actual_as) =
             if total == 0 || pt_res == 0 || as_res == 0 {
+                let admin = storage::get_admin(&env);
+                if admin != lp {
+                    admin.require_auth();
+                }
                 let s = isqrt(
                     math::mul_div_floor(&env, pt_in, asset_in, 1)
                         .unwrap_or_else(|e| panic_with_error!(&env, e)),
@@ -332,7 +343,8 @@ impl UstryMarket {
                     panic_with_error!(&env, Error::InvalidAmount);
                 }
                 // Any ratio *inside* the safe band opens at the configured rate, but a seed
-                // outside it (anyone may seed first) would leave a pool the curve never prices.
+                // outside it would leave a pool the curve never prices. (Only the admin can
+                // seed now; this still guards that seed against a bad ratio.)
                 // Valued at the factor `initialize` cached: no oracle read, and the series factor
                 // only falls, so this is the conservative side.
                 let index = Self::index_of(&env, storage::last_factor(&env));
@@ -1127,7 +1139,7 @@ impl UstryMarket {
     }
 
     pub fn version(env: Env) -> String {
-        String::from_str(&env, "spield-ustry-market-0.1.0")
+        String::from_str(&env, "spield-ustry-market-0.2.0")
     }
 
     // ================= internals =================

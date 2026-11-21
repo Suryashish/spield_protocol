@@ -155,4 +155,40 @@ mod test {
         c.publish(&99_000_000, &45_200);
         assert_eq!(c.observations().len(), 4);
     }
+
+    /// Audit (proper-test-of-ustry.md H10): the v1 history is append-only and capped, so after
+    /// 256 samples every publish fails with `Full` for the rest of the contract's life.
+    #[test]
+    fn audit_h10_history_fills_at_256_and_then_rejects_every_publish() {
+        let e = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        });
+        e.mock_all_auths();
+        e.cost_estimate().budget().reset_unlimited();
+        e.ledger().set_timestamp(1000);
+        let id = e.register(
+            UstryOracle,
+            (
+                Address::generate(&e),
+                Address::generate(&e),
+                100_000_000i128,
+                1000u64,
+                u64::MAX,
+            ),
+        );
+        let c = UstryOracleClient::new(&e, &id);
+        let mut t = 1000u64;
+        for _ in 1..256 {
+            t += 43_200;
+            e.ledger().set_timestamp(t);
+            c.publish(&100_000_000, &t);
+        }
+        assert_eq!(c.observations().len(), 256);
+        t += 43_200;
+        e.ledger().set_timestamp(t);
+        assert_eq!(
+            c.try_publish(&100_000_000, &t),
+            Err(Ok(soroban_sdk::Error::from_contract_error(NavError::Full as u32)))
+        );
+    }
 }

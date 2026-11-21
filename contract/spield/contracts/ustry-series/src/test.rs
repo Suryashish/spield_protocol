@@ -849,3 +849,99 @@ fn feed_clock_may_lead_the_ledger_by_a_minute_but_no_more() {
     w.fault_set(0, soroban_sdk::vec![&w.env, pd(P0, START), pd(P0, now + 61)]);
     assert!(!c.status().oracle_ok);
 }
+
+// ------------------------------------------------------------------ pre-mainnet fixes
+
+/// H-1: the old bound was linear from the seed only, so allowance left unused while NAV was flat
+/// could be spent by a single print. The step bound starts from the previous sample.
+#[test]
+fn a_single_print_cannot_spend_allowance_left_unused_while_nav_was_flat() {
+    let w = World::new(); // max_apr 100%/yr, so the old bound would have allowed +54% here
+    let c = w.c();
+    let a = w.user(100 * UNIT);
+    let face = c.deposit_split(&a, &(80 * UNIT), &0);
+    // 200 days of flat NAV, printed and folded every 12h.
+    for k in 1..=400u64 {
+        w.at(START + k * DAY / 2);
+        w.publish(P0);
+        c.sync();
+    }
+    let last = w.now();
+    w.at(last + 60);
+    w.publish(P0 * 3 / 2); // a 50% spike, the relay's own move bound
+    let hw = c.sync().high_water;
+    let step = P0 + P0 * 10_000 * 60 / (10_000 * YEAR);
+    let old_linear = P0 + P0 * 10_000 * (last + 60 - START) as i128 / (10_000 * YEAR);
+    std::println!("flat 200 days then +50%: high-water {hw}; step bound {step}; old linear bound {old_linear}");
+    assert!(hw <= step + 1, "one print moved the mark by more than one step's allowance");
+    assert!(old_linear > P0 * 3 / 2 - 1, "the old bound would have let the whole spike through");
+    // YT gained at most 100%/yr × 60 s of the PT's backing.
+    assert!(c.claim_yield(&a) <= face * 60 / YEAR + 1);
+}
+
+/// The other side of the step bound: an honest NAV jump larger than one step's allowance is
+/// clamped, then caught up on later prints. YT is paid late, not less.
+#[test]
+fn an_honest_jump_above_the_step_allowance_is_deferred_not_lost() {
+    let w = World::build(false, Params { max_apr_bps: 800, ..params() });
+    let c = w.c();
+    let a = w.user(100 * UNIT);
+    c.deposit_split(&a, &(80 * UNIT), &0);
+    // +0.1% in one 12h print: four times the 800 bps × 12h allowance (~0.011%).
+    let jumped = P0 + P0 / 1_000;
+    w.at(START + DAY / 2);
+    w.publish(jumped);
+    let first = c.sync().high_water;
+    assert!(first < jumped, "clamped on the first print");
+    // The price then holds; the mark climbs by one allowance per print until it meets it.
+    let mut prints = 0;
+    while c.state().high_water < jumped {
+        prints += 1;
+        w.at(START + (prints + 1) * DAY / 2);
+        w.publish(jumped);
+        c.sync();
+        assert!(prints < 40, "never caught up");
+    }
+    std::println!("a +0.1% jump at 8%/yr: clamped to {first}, caught up after {prints} more prints");
+    assert_eq!(c.state().high_water, jumped);
+    // Exactly the yield an unclamped mark would have paid.
+    let paid = c.claim_yield(&a);
+    let f0 = inverse(&w.env, P0).unwrap();
+    let f1 = inverse(&w.env, jumped).unwrap();
+    let face = c.balance(&a).yt;
+    assert_eq!(paid, face * (f0 - f1) / FACTOR_SCALE);
+}
+
+/// L-1: `value_usd` never values above the rate-bounded mark, and uses the lower feed price in a
+/// drawdown.
+#[test]
+fn value_usd_is_capped_at_the_high_water_mark() {
+    let w = World::new();
+    let c = w.c();
+    w.at(START + 60);
+    w.publish(P0 * 3 / 2);
+    let st = c.sync();
+    assert!(st.high_water < P0 * 3 / 2);
+    assert_eq!(c.value_usd(&UNIT), UNIT * st.high_water / PRICE_SCALE);
+    w.at(START + 120);
+    w.publish(P0 * 3 / 2 * 2 / 3 - 1_000_000); // back below the mark: a drawdown
+    assert_eq!(c.value_usd(&UNIT), UNIT * (P0 - 1_000_000) / PRICE_SCALE);
+}
+
+/// I-7: pause and cap changes are visible to monitoring.
+#[test]
+fn pause_and_cap_changes_emit_events() {
+    use soroban_sdk::testutils::Events as _;
+    let w = World::new();
+    let c = w.c();
+    // `events().all()` reports the most recent invocation only, so read it straight after each.
+    let from_series = |w: &World| {
+        w.env.events().all().events().iter().filter(|e| e.contract_id.is_some()).count()
+    };
+    c.set_paused(&true);
+    assert_eq!(from_series(&w), 1, "set_paused emits exactly one event");
+    c.set_cap(&(5 * UNIT));
+    assert_eq!(from_series(&w), 1, "set_cap emits exactly one event");
+    assert_eq!(c.config().cap, 5 * UNIT);
+    assert!(c.config().paused);
+}

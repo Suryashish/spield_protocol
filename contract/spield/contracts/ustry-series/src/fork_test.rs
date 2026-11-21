@@ -73,9 +73,9 @@ fn fork() -> Fork {
 
 fn mainnet_params() -> Params {
     Params {
-        max_age: 13 * 3_600, // RedStone heartbeat 12h + 1h, the research tolerance
+        max_age: 90_000, // guarded-launch profile (scripts/ustry_v2.mjs): 12h heartbeat, one may be missed
         grace: 7 * 86_400,
-        max_apr_bps: 2_000,
+        max_apr_bps: 800, // guarded-launch profile (proper-test-of-ustry.md MN-H1b)
         cap: 1_000 * UNIT,
         window: 16,
     }
@@ -143,10 +143,11 @@ fn redstone_staleness_blocks_entry_but_not_exit() {
     let user = Address::generate(&f.env);
     StellarAssetClient::new(&f.env, &f.token).mint(&user, &(20 * UNIT));
     let face = c.deposit_split(&user, &(10 * UNIT), &0);
-    // RedStone silent for a day: whatever the provider does on a stale read, exits stay open.
-    f.env.ledger().set_timestamp(f.now + 86_400);
+    // RedStone silent for two days (past the 25h max_age): whatever the provider does on a stale
+    // read, exits stay open.
+    f.env.ledger().set_timestamp(f.now + 2 * 86_400);
     let st = c.status();
-    std::println!("one day later: oracle_ok={} fresh={} entry_open={}", st.oracle_ok, st.fresh, st.entry_open);
+    std::println!("two days later: oracle_ok={} fresh={} entry_open={}", st.oracle_ok, st.fresh, st.entry_open);
     assert!(!st.fresh && !st.entry_open);
     assert!(c.try_deposit_split(&user, &UNIT, &0).is_err());
     c.claim_yield(&user);

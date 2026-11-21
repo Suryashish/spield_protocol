@@ -224,7 +224,7 @@ fn initialize_discovers_pt_yt_asset_and_expiry_from_the_series() {
     assert_eq!(w.m().asset_token(), w.asset);
     assert_eq!(w.m().expiry(), w.expiry);
     assert_eq!(w.m().series(), w.series);
-    assert_eq!(w.m().version(), soroban_sdk::String::from_str(&w.env, "spield-ustry-market-0.1.0"));
+    assert_eq!(w.m().version(), soroban_sdk::String::from_str(&w.env, "spield-ustry-market-0.2.0"));
 }
 
 #[test]
@@ -1418,3 +1418,11 @@ fn every_path_fits_the_mainnet_per_transaction_budget() {
     w.m().remove_liquidity(&lp, &(shares / 4), &0, &0);
     cost(&w, "remove_liquidity");
 }
+
+// Adversarial audit suite (proper-test-of-ustry.md).
+#[path = "audit_test.rs"]
+mod audit;
+
+// Mainnet-profile audit suite (proper-test-of-ustry.md).
+#[path = "mainnet_audit_test.rs"]
+mod mainnet_audit;

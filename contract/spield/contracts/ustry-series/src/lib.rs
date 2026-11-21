@@ -13,7 +13,7 @@
 //! | Read a custom `observations()` history, so only Spield's relay could feed it | Reads the standard **SEP-40** interface. Testnet: `spield-ustry-nav`. Mainnet: RedStone's wrapper. Same code. |
 //! | Every priced action — combine, claim, YT transfer — reverted once NAV was 13h old | Only **new exposure** reads the feed. Exits (combine, claim, YT transfer/burn, receipts) **never call the oracle**: they use the state last folded by `sync()` or a deposit. A feed that errors, traps or burns the whole budget cannot touch them. |
 //! | Finalization needed a fresh pre-expiry sample; one late relay locked PT/YT for ever | Finalizes on a **post-expiry sample**, or after a **grace period** without calling the oracle at all. No feed behaviour can brick it. |
-//! | Any accepted price moved the high-water mark | High-water may rise at most `max_apr_bps` per year, measured **linearly from the seed** (not compounded per sample), like Blend's strategy rate bound. A spiked or compromised feed cannot move USTRY from PT to YT faster than that. |
+//! | Any accepted price moved the high-water mark | High-water may rise at most `max_apr_bps` per year, twice bounded: **per step**, from the current mark over the time since the previous folded sample (so unused allowance never builds up for one print to spend), and **in total**, linearly from the seed (so steps never compound past it). A spiked or compromised feed cannot move USTRY from PT to YT faster than that. |
 //!
 //! It also adopts Blend-v2 operations: configurable cap, two-step admin rotation, and
 //! upgrades behind the shared 24h-minimum timelock.
@@ -189,6 +189,20 @@ pub struct Finalized {
     pub boundary: bool,
 }
 
+/// Admin paused or unpaused new exposure (exits are never paused). Lets monitoring see it.
+#[contractevent]
+#[derive(Clone)]
+pub struct PausedSet {
+    pub paused: bool,
+}
+
+/// Admin changed the deposit cap.
+#[contractevent]
+#[derive(Clone)]
+pub struct CapSet {
+    pub cap: i128,
+}
+
 #[contract]
 pub struct UstrySeries;
 
@@ -243,7 +257,19 @@ fn fold(env: &Env, cfg: &Config, mut state: State) -> Result<Fold, SeriesError> 
             continue;
         }
         if p.price > state.high_water {
-            let cap = rate_cap(env, cfg, &state.anchor, p.timestamp)?;
+            // Two bounds, the tighter wins (proper-test-of-ustry.md H-1):
+            // * step — from the current mark, over the time since the previous folded sample.
+            //   Unused allowance never builds up, so one bad print can move the mark by at most
+            //   `max_apr × (time since the last sample)`, about 0.01% at a 12h heartbeat.
+            // * total — linear from the seed, so many steps can never compound past
+            //   `anchor · (1 + max_apr · t / year)`.
+            let from = PriceData {
+                price: state.high_water,
+                timestamp: state.last_observation.timestamp,
+            };
+            let step = rate_cap(env, cfg, &from, p.timestamp)?;
+            let total = rate_cap(env, cfg, &state.anchor, p.timestamp)?;
+            let cap = if step < total { step } else { total };
             let next = if p.price < cap { p.price } else { cap };
             if next > state.high_water {
                 state.high_water = next;
@@ -255,8 +281,9 @@ fn fold(env: &Env, cfg: &Config, mut state: State) -> Result<Fold, SeriesError> 
     Ok(Fold { state, boundary })
 }
 
-/// `anchor · (1 + max_apr · (t − t_anchor) / year)`. Linear in observation time from the seed,
-/// so the bound is the true annual limit however many samples arrive (a per-sample cap compounds).
+/// `base · (1 + max_apr · (t − t_base) / year)`. The fold applies it twice: from the seed (the
+/// total bound, linear however many samples arrive) and from the current mark at the previous
+/// sample's time (the step bound, so allowance never accumulates for a single print to spend).
 fn rate_cap(env: &Env, cfg: &Config, anchor: &PriceData, at: u64) -> Result<i128, SeriesError> {
     let dt = at.saturating_sub(anchor.timestamp) as i128;
     let growth = mul_div_floor(env, anchor.price, cfg.max_apr_bps as i128 * dt, 10_000 * YEAR)
@@ -413,6 +440,7 @@ impl UstrySeries {
         cfg.admin.require_auth();
         cfg.paused = paused;
         env.storage().instance().set(&Key::Config, &cfg);
+        PausedSet { paused }.publish(&env);
     }
 
     /// Gates deposits only; lowering it below current exposure blocks entry, never exit.
@@ -424,6 +452,7 @@ impl UstrySeries {
         }
         cfg.cap = cap;
         env.storage().instance().set(&Key::Config, &cfg);
+        CapSet { cap }.publish(&env);
     }
 
     // ------------------------------------------------------------ entry (strict NAV)
@@ -721,7 +750,12 @@ impl UstrySeries {
         if !fresh(&env, &cfg, &f.state) {
             panic_with_error!(&env, SeriesError::OracleStale);
         }
-        floor(&env, amount, f.state.last_observation.price, PRICE_SCALE)
+        // Never above the rate-bounded high-water mark: a spiked print must not inflate any
+        // valuation built on this view (proper-test-of-ustry.md L-1). Below it (a drawdown) the
+        // feed's lower price is the honest value.
+        let p = f.state.last_observation.price;
+        let price = if p < f.state.high_water { p } else { f.state.high_water };
+        floor(&env, amount, price, PRICE_SCALE)
     }
 
     // ------------------------------------------------------------ governance
@@ -762,7 +796,7 @@ impl UstrySeries {
         governance::code_hash(&env)
     }
     pub fn version(env: Env) -> soroban_sdk::String {
-        soroban_sdk::String::from_str(&env, "spield-ustry-series-0.1.0")
+        soroban_sdk::String::from_str(&env, "spield-ustry-series-0.2.0")
     }
 }
 
