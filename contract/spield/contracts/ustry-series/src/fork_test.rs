@@ -77,6 +77,7 @@ fn mainnet_params() -> Params {
         grace: 7 * 86_400,
         max_apr_bps: 800, // guarded-launch profile (proper-test-of-ustry.md MN-H1b)
         cap: 1_000 * UNIT,
+        split_cap: 1_000 * UNIT,
         window: 16,
     }
 }

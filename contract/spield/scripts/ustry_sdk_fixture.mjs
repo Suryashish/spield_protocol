@@ -48,6 +48,8 @@ const publisher = keypair('ustry-publisher');
 const trader = keypair('sdk_e2e_0519');
 const str = (s) => nativeToScVal(s, { type: 'string' });
 const sym = (s) => xdr.ScVal.scvSymbol(s);
+// Matches the Series 2 binary this fixture deploys (built before separate caps). A 0.4.0+ series
+// also needs `split_cap` (sorted between max_apr_bps and window), as in live_ustry_market.mjs.
 const params = ({ max_age, grace, max_apr_bps, cap, window }) => xdr.ScVal.scvMap([
   new xdr.ScMapEntry({ key: sym('cap'), val: i128(cap) }),
   new xdr.ScMapEntry({ key: sym('grace'), val: u64(grace) }),

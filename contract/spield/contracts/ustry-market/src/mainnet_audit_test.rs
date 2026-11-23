@@ -96,7 +96,7 @@ impl Mw {
                 asset.clone(),
                 feed.clone(),
                 expiry,
-                SeriesParams { max_age: MAX_AGE, grace: GRACE, max_apr_bps, cap: CAP, window: 16 },
+                SeriesParams { max_age: MAX_AGE, grace: GRACE, max_apr_bps, cap: CAP, split_cap: CAP, window: 16 },
             ),
         );
         let mut t = std::vec::Vec::new();
@@ -297,10 +297,11 @@ fn audit_mn5_the_guarded_launch_cap_stops_entry_cleanly() {
     let lp = w.user(700 * UNIT);
     let f = w.s().deposit_split(&lp, &(350 * UNIT), &0);
     w.m().add_liquidity(&lp, &f, &(350 * UNIT), &0);
-    // Fill the series to 120 USTRY under the cap with plain receipts.
+    // Fill the series to 120 USTRY under the split cap (YT buys mint through it; plain receipts
+    // count against the separate receipt cap and cannot block them, #11).
     let st0 = w.s().state();
     let filler = w.user(CAP);
-    w.s().deposit(&filler, &(CAP - st0.receipts - st0.backing - 120 * UNIT));
+    w.s().deposit_split(&filler, &(CAP - st0.backing - 120 * UNIT), &0);
     let buyer = w.user(2_000 * UNIT);
     let mut bought = 0i128;
     let err = loop {
@@ -318,8 +319,8 @@ fn audit_mn5_the_guarded_launch_cap_stops_entry_cleanly() {
     };
     let st = w.s().state();
     println!(
-        "MN-5: YT bought before the cap {bought}; series receipts+backing {} / cap {CAP}; stop code {err}",
-        st.receipts + st.backing
+        "MN-5: YT bought before the split cap {bought}; series backing {} / split cap {CAP}; stop code {err}",
+        st.backing
     );
     assert_eq!(err, MarketError::SeriesCapReached as u32);
     let y = w.tok(2).balance(&buyer);

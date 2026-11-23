@@ -942,6 +942,21 @@ else
   echo "==> [9/9] Skipping seed (SEED=1 to seed; needs ~$(( SEED_PER_SIDE * 2 )) USDC on $SOURCE)."
 fi
 
+# ── Optional rent prepay (PREPAY=1; USTRY-ISSUES decision 4) ──────────────────────────────────────
+# Off by default. These contracts renew their instance and code only once under 30 days are left,
+# and the user whose call crosses that line pays ~30 days of code rent in one fee. New instances
+# get 120 days on mainnet, but reused code keeps whatever it has left (about 90 days on
+# 2026-11-23), so check that the series' term plus exits ends 30 days before the code's expiry, or
+# set PREPAY=1 to extend everything to expiry + PREPAY_EXIT_DAYS (default 30) + 30 days, paying
+# only missing days. See prepay_ttl.mjs.
+if [ "${PREPAY:-0}" = "1" ] && [ -z "${PREPAID:-}" ]; then
+  echo "==> Prepaying storage rent so no user transaction pays a renewal..."
+  node "$SCRIPT_DIR/prepay_ttl.mjs" mainnet --key "$SOURCE" \
+    --contracts "$SR,$STRATEGY,$YIELD,$SRMARKET,$SRVAULT,$SRROUTER" \
+    --expiry "$EXPIRY" --exit-days "${PREPAY_EXIT_DAYS:-30}" --margin-days 30 --confirm-mainnet --max-fee-xlm "${PREPAY_MAX_XLM:-150}"
+  save_state PREPAID 1
+fi
+
 save_state DEPLOY_COMPLETE 1
 
 cat <<EOF

@@ -95,6 +95,7 @@ fn params() -> Params {
         grace: 7 * DAY,
         max_apr_bps: 10_000,
         cap: 1_000_000 * UNIT,
+        split_cap: 1_000_000 * UNIT,
         window: 16,
     }
 }
@@ -224,6 +225,9 @@ fn constructor_rejects_bad_params_and_bad_feeds() {
     assert!(mk(Params { max_apr_bps: 0, ..base.clone() }, START + TERM));
     assert!(mk(Params { max_apr_bps: 10_001, ..base.clone() }, START + TERM));
     assert!(mk(Params { cap: 0, ..base.clone() }, START + TERM));
+    assert!(mk(Params { cap: -1, ..base.clone() }, START + TERM));
+    assert!(mk(Params { split_cap: 0, ..base.clone() }, START + TERM));
+    assert!(mk(Params { split_cap: -1, ..base.clone() }, START + TERM));
     assert!(mk(Params { window: 1, ..base.clone() }, START + TERM));
     assert!(mk(Params { window: 33, ..base.clone() }, START + TERM));
     // Stale seed: one day plus a second old.
@@ -406,8 +410,9 @@ fn malformed_histories_are_rejected_whole() {
     w.at(now);
     let cases = [
         soroban_sdk::vec![&w.env, pd(P0, START), pd(200_000_000, now - 5), pd(P0, now - 10)], // not monotonic
-        soroban_sdk::vec![&w.env, pd(P0, START), pd(130_000_000, now + 61)], // beyond the 60s skew allowance
-        soroban_sdk::vec![&w.env, pd(P0, START), pd(0, now)], // zero price
+        soroban_sdk::vec![&w.env, pd(130_000_000, now + 61)], // only a record beyond the 60s skew allowance
+        soroban_sdk::vec![&w.env, pd(0, now)], // only a zero price
+        soroban_sdk::vec![&w.env, pd(-5, now - 20), pd(0, now)], // nothing usable at all
         soroban_sdk::vec![&w.env, pd(P0, START), pd(130_000_000, now), pd(130_000_000, now)], // duplicate
         Vec::new(&w.env),
     ];
@@ -666,11 +671,23 @@ fn pause_and_cap_gate_entry_only() {
     assert_eq!(World::err(c.try_deposit(&a, &UNIT)), e(SeriesError::Paused));
     c.claim_yield(&a);
     c.redeem(&a, &(face / 2), &0);
+    assert_eq!(World::err(c.try_deposit_split(&a, &UNIT, &0)), e(SeriesError::Paused));
     c.set_paused(&false);
+    // Receipt cap: counts unsplit receipts only (none yet), not the backing behind PT/YT.
     c.set_cap(&(3 * UNIT));
-    assert_eq!(World::err(c.try_deposit(&a, &(3 * UNIT))), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_deposit(&a, &(3 * UNIT + 1))), e(SeriesError::Cap));
     c.deposit(&a, &(2 * UNIT));
+    assert_eq!(World::err(c.try_deposit(&a, &(UNIT + 1))), e(SeriesError::Cap));
+    c.deposit(&a, &UNIT);
+    // Split cap: counts backing only.
+    let backing = c.state().backing;
+    c.set_split_cap(&(backing + UNIT));
+    assert_eq!(World::err(c.try_deposit_split(&a, &(UNIT + 1), &0)), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_split(&a, &(UNIT + 1), &0)), e(SeriesError::Cap));
+    c.split(&a, &UNIT, &0);
     assert_eq!(World::err(c.try_set_cap(&0)), e(SeriesError::Config));
+    assert_eq!(World::err(c.try_set_split_cap(&0)), e(SeriesError::Config));
+    assert_eq!(World::err(c.try_set_split_cap(&-1)), e(SeriesError::Config));
 }
 
 #[test]
@@ -846,7 +863,10 @@ fn feed_clock_may_lead_the_ledger_by_a_minute_but_no_more() {
     w.fault_set(0, soroban_sdk::vec![&w.env, pd(P0, START), pd(P0, now + 60)]);
     assert!(c.status().entry_open);
     c.deposit_split(&a, &UNIT, &0);
+    // Beyond the allowance the record is skipped (never folded), not trusted.
     w.fault_set(0, soroban_sdk::vec![&w.env, pd(P0, START), pd(P0, now + 61)]);
+    assert_eq!(c.status().state.last_observation, pd(P0, now + 60));
+    w.fault_set(0, soroban_sdk::vec![&w.env, pd(P0, now + 61)]);
     assert!(!c.status().oracle_ok);
 }
 
@@ -942,6 +962,459 @@ fn pause_and_cap_changes_emit_events() {
     assert_eq!(from_series(&w), 1, "set_paused emits exactly one event");
     c.set_cap(&(5 * UNIT));
     assert_eq!(from_series(&w), 1, "set_cap emits exactly one event");
+    c.set_split_cap(&(7 * UNIT));
+    assert_eq!(from_series(&w), 1, "set_split_cap emits exactly one event");
     assert_eq!(c.config().cap, 5 * UNIT);
+    assert_eq!(c.split_cap(), 7 * UNIT);
     assert!(c.config().paused);
+}
+
+/// The constructor seeds the high-water mark from the feed's newest record, so that record must be
+/// one `fold` itself would use (review follow-up N2): positive and not dated beyond the clock skew.
+#[test]
+fn constructor_refuses_a_seed_record_fold_would_skip() {
+    for (label, bad) in [("negative", pd(-1, START)), ("zero", pd(0, START)), ("future-dated", pd(P0, START + 61))] {
+        let w = World::faulty();
+        FaultFeedClient::new(&w.env, &w.feed).set(&0, &soroban_sdk::vec![&w.env, pd(P0, START - 3_600), bad]);
+        let env = &w.env;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.register(UstrySeries, (w.admin.clone(), w.asset.clone(), w.feed.clone(), START + TERM, params()))
+        }));
+        assert!(r.is_err(), "a {label} newest record must not seed the series");
+    }
+    // A newest record inside the allowed skew still seeds normally.
+    let w = World::faulty();
+    FaultFeedClient::new(&w.env, &w.feed).set(&0, &soroban_sdk::vec![&w.env, pd(P0, START - 3_600), pd(P0, START + 60)]);
+    w.env.register(UstrySeries, (w.admin.clone(), w.asset.clone(), w.feed.clone(), START + TERM, params()));
+}
+
+// ------------------------------------------------------------------ separate caps (#11)
+//
+// `cap` limits unsplit receipts; `split_cap` limits backing (the USTRY behind PT/YT). A plain
+// deposit counts against the first only, split and deposit_split against the second only.
+
+fn caps(w: &World) -> (i128, i128) {
+    (w.c().config().cap, w.c().split_cap())
+}
+
+#[test]
+fn caps_are_set_at_construction_and_read_separately() {
+    let w = World::build(false, Params { cap: 11 * UNIT, split_cap: 22 * UNIT, ..params() });
+    assert_eq!(caps(&w), (11 * UNIT, 22 * UNIT));
+}
+
+#[test]
+fn receipt_cap_counts_unsplit_receipts_only() {
+    let w = World::build(false, Params { cap: 5 * UNIT, split_cap: 1_000 * UNIT, ..params() });
+    let c = w.c();
+    let a = w.user(200 * UNIT);
+    // Backing far above the receipt cap does not count against it.
+    c.deposit_split(&a, &(50 * UNIT), &0);
+    c.deposit(&a, &(5 * UNIT)); // exactly at the cap
+    assert_eq!(World::err(c.try_deposit(&a, &1)), e(SeriesError::Cap));
+    // A withdrawal frees exactly what it returns.
+    c.withdraw_receipts(&a, &UNIT);
+    assert_eq!(World::err(c.try_deposit(&a, &(UNIT + 1))), e(SeriesError::Cap));
+    c.deposit(&a, &UNIT);
+    // Splitting receipts moves them out of the receipt cap.
+    c.split(&a, &(2 * UNIT), &0);
+    c.deposit(&a, &(2 * UNIT));
+    assert_eq!(c.state().receipts, 5 * UNIT);
+}
+
+#[test]
+fn split_cap_counts_backing_only_and_gates_split_and_deposit_split() {
+    let w = World::build(false, Params { cap: 1_000 * UNIT, split_cap: 10 * UNIT, ..params() });
+    let c = w.c();
+    let a = w.user(300 * UNIT);
+    c.deposit(&a, &(200 * UNIT)); // receipts far above the split cap do not count against it
+    c.deposit_split(&a, &(6 * UNIT), &0);
+    c.split(&a, &(4 * UNIT), &0); // backing exactly at the cap
+    assert_eq!(c.state().backing, 10 * UNIT);
+    assert_eq!(World::err(c.try_deposit_split(&a, &1, &0)), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_split(&a, &1, &0)), e(SeriesError::Cap));
+    // A combine frees exactly what it pays out.
+    let paid = c.redeem(&a, &UNIT, &0);
+    assert_eq!(c.state().backing, 10 * UNIT - paid);
+    assert_eq!(World::err(c.try_split(&a, &(paid + 1), &0)), e(SeriesError::Cap));
+    c.split(&a, &paid, &0);
+    assert_eq!(c.state().backing, 10 * UNIT);
+}
+
+#[test]
+fn a_full_receipt_cap_cannot_block_minting() {
+    let w = World::build(false, Params { cap: 100 * UNIT, ..params() });
+    let c = w.c();
+    let squatter = w.user(100 * UNIT);
+    let a = w.user(50 * UNIT);
+    c.deposit(&squatter, &(100 * UNIT));
+    assert_eq!(World::err(c.try_deposit(&a, &1)), e(SeriesError::Cap));
+    // deposit_split's receipts last only for the call, so they never meet the receipt cap.
+    let face = c.deposit_split(&a, &(20 * UNIT), &0);
+    assert!(face > 0);
+    assert_eq!(c.state().receipts, 100 * UNIT, "deposit_split leaves no receipts behind");
+    assert_eq!(c.claim_balance(&a, &0), 0);
+    // The squatter can still split its own receipts (that frees receipt capacity).
+    c.split(&squatter, &(10 * UNIT), &0);
+    c.deposit(&a, &(10 * UNIT));
+}
+
+#[test]
+fn a_refused_entry_changes_nothing() {
+    let w = World::build(false, Params { cap: 3 * UNIT, split_cap: 4 * UNIT, ..params() });
+    let c = w.c();
+    let a = w.user(100 * UNIT);
+    c.deposit(&a, &(2 * UNIT));
+    c.deposit_split(&a, &(3 * UNIT), &0);
+    let (state, hold, bal) = (c.state(), c.balance(&a), w.usdry(&a));
+    let supplies = [c.claim_supply(&0), c.claim_supply(&1), c.claim_supply(&2)];
+    assert_eq!(World::err(c.try_deposit(&a, &(UNIT + 1))), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_deposit_split(&a, &(UNIT + 1), &0)), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_split(&a, &(UNIT + 1), &0)), e(SeriesError::Cap));
+    assert_eq!(c.state(), state);
+    assert_eq!(c.balance(&a), hold);
+    assert_eq!(w.usdry(&a), bal);
+    assert_eq!([c.claim_supply(&0), c.claim_supply(&1), c.claim_supply(&2)], supplies);
+    for k in 0..3u32 {
+        assert_eq!(w.token(k).balance(&a), c.claim_balance(&a, &k));
+    }
+}
+
+#[test]
+fn caps_below_current_exposure_block_entry_never_exit() {
+    let w = World::new();
+    let c = w.c();
+    let a = w.user(100 * UNIT);
+    let b = Address::generate(&w.env);
+    let face = c.deposit_split(&a, &(20 * UNIT), &0);
+    c.deposit(&a, &(10 * UNIT));
+    w.at(START + DAY);
+    w.publish(126_000_000);
+    c.sync();
+    c.set_cap(&1);
+    c.set_split_cap(&1);
+    assert_eq!(World::err(c.try_deposit(&a, &1)), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_deposit_split(&a, &UNIT, &0)), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_split(&a, &UNIT, &0)), e(SeriesError::Cap));
+    // Every exit and transfer still works.
+    assert!(c.claim_yield(&a) > 0);
+    c.redeem(&a, &(face / 2), &0);
+    c.withdraw_receipts(&a, &(5 * UNIT));
+    for k in 0..3u32 {
+        w.token(k).transfer(&a, &b, &1);
+    }
+    w.at(START + TERM);
+    w.publish(127_000_000);
+    c.finalize();
+    c.redeem(&a, &(face / 2 - 1), &0);
+    c.withdraw_receipts(&a, &(5 * UNIT - 1));
+    assert!(w.usdry(&w.series) >= w.obligations());
+}
+
+#[test]
+fn set_split_cap_needs_the_admin_and_a_positive_value() {
+    let w = World::new();
+    let c = w.c();
+    c.set_split_cap(&(9 * UNIT));
+    assert!(
+        w.env.auths().iter().any(|(addr, _)| addr == &w.admin),
+        "set_split_cap must require the admin's authorization"
+    );
+    assert_eq!(c.split_cap(), 9 * UNIT);
+    assert_eq!(World::err(c.try_set_split_cap(&0)), e(SeriesError::Config));
+    assert_eq!(World::err(c.try_set_split_cap(&i128::MIN)), e(SeriesError::Config));
+    assert_eq!(c.split_cap(), 9 * UNIT, "a refused change keeps the old cap");
+    // The receipt cap is untouched by it, and vice versa.
+    let cap = c.config().cap;
+    c.set_cap(&(3 * UNIT));
+    assert_eq!((c.config().cap, c.split_cap()), (3 * UNIT, 9 * UNIT));
+    assert_ne!(cap, 3 * UNIT);
+}
+
+#[test]
+fn set_split_cap_is_refused_without_the_admin() {
+    let w = World::new();
+    let before = w.c().split_cap();
+    w.env.set_auths(&[]);
+    let r = w.c().try_set_split_cap(&UNIT);
+    // An auth failure is a host error, not one of the series' contract errors.
+    match r {
+        Err(Ok(err)) => assert!(!err.is_type(soroban_sdk::xdr::ScErrorType::Contract), "got {err:?}"),
+        other => panic!("no admin signature must fail in the host, got {other:?}"),
+    }
+    w.env.mock_all_auths();
+    assert_eq!(w.c().split_cap(), before);
+}
+
+#[test]
+fn rotated_admin_controls_the_split_cap() {
+    let w = World::new();
+    let c = w.c();
+    let next = Address::generate(&w.env);
+    c.propose_admin(&next);
+    c.accept_admin();
+    c.set_split_cap(&(4 * UNIT));
+    assert!(w.env.auths().iter().any(|(addr, _)| addr == &next));
+    assert!(!w.env.auths().iter().any(|(addr, _)| addr == &w.admin));
+}
+
+/// A series upgraded from a build without the key reads its receipt cap as the split cap.
+#[test]
+fn split_cap_falls_back_to_cap_when_the_key_is_missing() {
+    let w = World::build(false, Params { cap: 6 * UNIT, split_cap: 50 * UNIT, ..params() });
+    let c = w.c();
+    w.env.as_contract(&w.series, || w.env.storage().instance().remove(&Key::SplitCap));
+    assert_eq!(c.split_cap(), 6 * UNIT);
+    let a = w.user(100 * UNIT);
+    c.deposit_split(&a, &(6 * UNIT), &0);
+    assert_eq!(World::err(c.try_deposit_split(&a, &1, &0)), e(SeriesError::Cap));
+    c.set_split_cap(&(7 * UNIT));
+    c.deposit_split(&a, &UNIT, &0);
+}
+
+/// The split cap is checked before the oracle is read: a full cap is a clean `Cap`, even when
+/// the feed would burn the whole budget.
+#[test]
+fn a_full_split_cap_refuses_before_reading_the_feed() {
+    let w = World::build(true, Params { split_cap: 2 * UNIT, ..params() });
+    let c = w.c();
+    let a = w.user(10 * UNIT);
+    c.deposit_split(&a, &(2 * UNIT), &0);
+    c.deposit(&a, &UNIT);
+    w.fault_mode(5);
+    let r = under_default_budget(&w, || c.try_split(&a, &1, &0)).expect("no budget exhaustion");
+    assert_eq!(World::err(r), e(SeriesError::Cap));
+    let r = under_default_budget(&w, || c.try_deposit_split(&a, &1, &0)).expect("no budget exhaustion");
+    assert_eq!(World::err(r), e(SeriesError::Cap));
+    // A plain deposit never reads the feed either.
+    under_default_budget(&w, || c.deposit(&a, &UNIT)).unwrap();
+}
+
+/// Overflow at the boundary is a clean error, never a wrap-around that would admit a deposit.
+#[test]
+fn caps_near_i128_max_cannot_overflow() {
+    let w = World::build(false, Params { cap: i128::MAX, split_cap: i128::MAX, ..params() });
+    let c = w.c();
+    let a = w.user(10 * UNIT);
+    c.deposit(&a, &UNIT);
+    c.deposit_split(&a, &UNIT, &0);
+    assert_eq!(caps(&w), (i128::MAX, i128::MAX));
+}
+
+/// Randomized multi-user run. After every call: custody covers obligations; a successful plain
+/// deposit leaves receipts within the receipt cap; a successful split leaves backing within the
+/// split cap; every refusal of an entry over its own cap is `Cap` and changes nothing; no exit
+/// ever fails for a cap; claim tokens mirror the ledger; USTRY is conserved.
+#[test]
+fn randomized_caps_hold_every_invariant() {
+    for seed in [1u64, 7, 42, 1_234, 99_991] {
+        let w = World::new();
+        let c = w.c();
+        let mut rng = seed;
+        let mut next = move |m: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % m
+        };
+        let users: std::vec::Vec<Address> = (0..4).map(|_| w.user(1_000 * UNIT)).collect();
+        let total: i128 = 4 * 1_000 * UNIT;
+        c.set_cap(&(300 * UNIT));
+        c.set_split_cap(&(300 * UNIT));
+        let mut t = START;
+        let mut price = P0;
+        let (mut entered, mut capped) = (0u32, 0u32);
+        for step in 0..400u32 {
+            let u = &users[next(4) as usize];
+            let amt = 1 + next(120) as i128 * UNIT + next(UNIT as u64) as i128;
+            let before = c.state();
+            let (rc, sc) = caps(&w);
+            match next(11) {
+                0 => {
+                    let r = c.try_deposit(u, &amt);
+                    if before.receipts + amt > rc {
+                        assert_eq!(World::err(r), e(SeriesError::Cap), "step {step}");
+                        assert_eq!(c.state(), before);
+                        capped += 1;
+                    } else if r.is_ok() {
+                        assert!(c.state().receipts <= rc);
+                        entered += 1;
+                    }
+                }
+                1 | 2 => {
+                    let r = c.try_deposit_split(u, &amt, &0);
+                    if before.backing + amt > sc {
+                        assert_eq!(World::err(r), e(SeriesError::Cap), "step {step}");
+                        assert_eq!(c.state(), before);
+                        capped += 1;
+                    } else if r.is_ok() {
+                        assert!(c.state().backing <= sc);
+                        assert_eq!(c.state().receipts, before.receipts, "deposit_split leaves no receipts");
+                        entered += 1;
+                    }
+                }
+                3 => {
+                    let have = c.claim_balance(u, &0);
+                    if have > 0 {
+                        let x = 1 + next(have as u64) as i128;
+                        let r = c.try_split(u, &x, &0);
+                        if before.backing + x > sc {
+                            assert_eq!(World::err(r), e(SeriesError::Cap), "step {step}");
+                            assert_eq!(c.state(), before);
+                        } else if r.is_ok() {
+                            assert!(c.state().backing <= sc);
+                        }
+                    }
+                }
+                4 => {
+                    let have = c.claim_balance(u, &0);
+                    if have > 0 {
+                        c.withdraw_receipts(u, &(1 + next(have as u64) as i128));
+                    }
+                }
+                5 => {
+                    let h = c.balance(u);
+                    let pair = h.pt.min(h.yt);
+                    if pair > 0 {
+                        c.redeem(u, &(1 + next(pair as u64) as i128), &0);
+                    }
+                }
+                6 => {
+                    c.claim_yield(u);
+                }
+                7 => {
+                    // Admin moves either cap anywhere, including below current exposure.
+                    let v = 1 + next(500) as i128 * UNIT;
+                    if next(2) == 0 { c.set_cap(&v); } else { c.set_split_cap(&v); }
+                }
+                8 => {
+                    t += 1 + next(DAY);
+                    price += next(400_000) as i128;
+                    if t < START + TERM {
+                        w.at(t);
+                        w.publish(price);
+                    }
+                }
+                9 => {
+                    let k = next(3) as u32;
+                    let have = c.claim_balance(u, &k);
+                    if have > 0 {
+                        let to = &users[next(4) as usize];
+                        w.token(k).transfer(u, to, &(1 + next(have as u64) as i128));
+                    }
+                }
+                _ => {
+                    c.sync();
+                }
+            }
+            let s = c.state();
+            assert!(w.usdry(&w.series) >= s.receipts + s.backing, "custody, step {step}");
+            let held: i128 = users.iter().map(|x| w.usdry(x)).sum();
+            assert_eq!(held + w.usdry(&w.series), total, "USTRY conserved, step {step}");
+            for k in 0..3u32 {
+                let sum: i128 = users.iter().map(|x| c.claim_balance(x, &k)).sum();
+                assert_eq!(sum, c.claim_supply(&k), "kind {k} supply, step {step}");
+            }
+        }
+        assert!(entered > 20 && capped > 5, "seed {seed}: the run exercised both paths ({entered} entered, {capped} capped)");
+    }
+}
+
+// ------------------------------------------------------------------ grace path (decision 2)
+//
+// The grace path deliberately does not read the oracle, so no feed behaviour can block it.
+// What that costs: prints nobody folded before the grace finalize do not reach YT. Clients
+// (SDK `redeem`, the dApp, the keeper) close that by calling `sync()` first when it would move
+// the factor. These two runs pin both halves.
+
+fn grace_run(sync_first: bool) -> (State, i128) {
+    let w = World::faulty();
+    let c = w.c();
+    let a = w.user(10 * UNIT);
+    c.deposit_split(&a, &(8 * UNIT), &0);
+    // A healthy feed with a higher pre-expiry print that nobody has folded yet, and no print at
+    // or after expiry (so only the grace path can finalize).
+    w.fault_set(0, soroban_sdk::vec![&w.env, pd(P0, START), pd(126_000_000, START + TERM - DAY)]);
+    w.at(START + TERM + 7 * DAY);
+    assert!(!c.status().synced, "the feed is ahead of the stored state");
+    assert!(c.status().finalizable);
+    if sync_first {
+        c.sync();
+    }
+    let s = c.finalize();
+    (s, c.claim_yield(&a))
+}
+
+#[test]
+fn grace_finalize_ignores_even_a_healthy_feed() {
+    let (s, yield_paid) = grace_run(false);
+    assert!(s.finalized);
+    assert_eq!(s.high_water, P0, "the unfolded pre-expiry print was not read");
+    assert_eq!(yield_paid, 0);
+}
+
+#[test]
+fn a_sync_before_the_grace_finalize_keeps_the_yield() {
+    let (s, yield_paid) = grace_run(true);
+    assert!(s.finalized);
+    assert_eq!(s.high_water, 126_000_000);
+    assert!(yield_paid > 0, "YT is paid the print the sync folded");
+}
+
+/// Each entry checks its own cap before any USTRY moves, so an over-cap call is `Cap` whatever
+/// the caller holds (a wallet or the market quoting a YT buy sees the real reason).
+#[test]
+fn an_over_cap_entry_is_cap_even_without_the_funds() {
+    let w = World::build(false, Params { cap: 2 * UNIT, split_cap: 3 * UNIT, ..params() });
+    let c = w.c();
+    let broke = w.user(0);
+    assert_eq!(World::err(c.try_deposit(&broke, &(2 * UNIT + 1))), e(SeriesError::Cap));
+    assert_eq!(World::err(c.try_deposit_split(&broke, &(3 * UNIT + 1), &0)), e(SeriesError::Cap));
+    // Within the caps the same calls fail on the missing funds instead.
+    assert!(c.try_deposit(&broke, &UNIT).is_err());
+    assert!(c.try_deposit_split(&broke, &UNIT, &0).is_err());
+}
+
+/// Review L-1: on a series upgraded from a single-cap build, lowering the receipt cap must not
+/// silently lower the split cap (which falls back to `cap` until one is stored).
+#[test]
+fn set_cap_on_an_upgraded_series_keeps_the_split_cap() {
+    let w = World::build(false, Params { cap: 50 * UNIT, split_cap: 50 * UNIT, ..params() });
+    let c = w.c();
+    w.env.as_contract(&w.series, || w.env.storage().instance().remove(&Key::SplitCap));
+    assert_eq!(c.split_cap(), 50 * UNIT);
+    c.set_cap(&(5 * UNIT));
+    assert_eq!(c.split_cap(), 50 * UNIT, "the old shared cap is kept as the split cap");
+    let a = w.user(100 * UNIT);
+    c.deposit(&a, &(5 * UNIT));
+    assert_eq!(World::err(c.try_deposit(&a, &1)), e(SeriesError::Cap));
+    c.deposit_split(&a, &(20 * UNIT), &0); // minting stays open
+    // Once stored, the split cap is independent of later `set_cap` calls.
+    c.set_cap(&(7 * UNIT));
+    assert_eq!((c.config().cap, c.split_cap()), (7 * UNIT, 50 * UNIT));
+}
+
+/// Backing falls by what is paid out, so claims and combines free split capacity; a voluntary
+/// burn of PT/YT does not (its USTRY stays in custody, abandoned by the burner).
+#[test]
+fn claims_free_split_capacity_and_burns_do_not() {
+    let w = World::build(false, Params { split_cap: 100 * UNIT, ..params() });
+    let c = w.c();
+    let a = w.user(300 * UNIT);
+    let face = c.deposit_split(&a, &(100 * UNIT), &0);
+    assert_eq!(World::err(c.try_deposit_split(&a, &1, &0)), e(SeriesError::Cap));
+    w.at(START + DAY);
+    w.publish(126_000_000);
+    c.sync();
+    let paid = c.claim_yield(&a);
+    assert!(paid > 0);
+    assert_eq!(c.state().backing, 100 * UNIT - paid);
+    c.deposit_split(&a, &paid, &0); // exactly the room the claim freed
+    assert_eq!(World::err(c.try_deposit_split(&a, &1, &0)), e(SeriesError::Cap));
+    // Burning PT and YT leaves backing (and so the used capacity) where it was.
+    let before = c.state().backing;
+    w.token(1).burn(&a, &(face / 2));
+    w.token(2).burn(&a, &(face / 2));
+    assert_eq!(c.state().backing, before);
+    assert_eq!(World::err(c.try_deposit_split(&a, &1, &0)), e(SeriesError::Cap));
 }

@@ -1,0 +1,7 @@
+# Pinned sha256 of the USTRY v2 release build. Written by `node scripts/ustry_release.mjs fill` on 2026-11-23.
+# Built with rustc 1.96.1 and stellar CLI 27.0.0 (RUSTUP_TOOLCHAIN=1.96.1 stellar contract build).
+# The deploy scripts refuse any WASM whose sha256 is not listed here; see README.md in this folder.
+# Format: <sha256>  <file name>
+a52303cc007b725b375858dff3e528f1a78d53f4d5d0cdc2e3dadb8e5c0215d6  spield_ustry_series.wasm
+4e746c3ec9f5291e5a6c57aaac736fd38090c4118fe96fc0580e12021bba4331  spield_rwa_token.wasm
+3151df804357e5dc3d9fd6c97302f690a8996b34ccef032945754baf6af1fbe1  spield_ustry_market.wasm

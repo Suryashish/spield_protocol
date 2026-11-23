@@ -49,6 +49,8 @@ if (phase === 'before') {
   ok('holding has receipt, PT and YT', BigInt(h.receipt) === 500_000n && BigInt(h.pt) === BigInt(face) && BigInt(h.yt) === BigInt(face));
   await rejects('slippage guard on split', d.series, 'deposit_split', [address(A), i128(1_000_000), i128(BigInt(face) + 1n)], 10);
   await rejects('cap refuses > cap deposit', d.series, 'deposit', [address(A), i128(BigInt(d.cap) + 1n)], 15);
+  // Series 0.4.0+ (USTRY-ISSUES #11): the split cap gates deposit_split, checked before any USTRY moves.
+  if (d.splitCap) await rejects('split cap refuses > split cap deposit_split', d.series, 'deposit_split', [address(A), i128(BigInt(d.splitCap) + 1n), i128(0)], 15);
   // Real token transfers to a fresh account, both directions settled by the series.
   const stranger = Keypair.random().publicKey();
   await c.send(alice, d.pt, 'transfer', [address(A), address(stranger), i128(10)]);

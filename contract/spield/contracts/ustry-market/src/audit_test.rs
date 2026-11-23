@@ -42,7 +42,7 @@ impl EvilToken {
 }
 
 fn series_params() -> SeriesParams {
-    SeriesParams { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, window: 16 }
+    SeriesParams { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, split_cap: 10_000_000 * UNIT, window: 16 }
 }
 
 // ------------------------------------------------------------------ H1 — token binding trust

@@ -23,11 +23,14 @@ struct Metadata {
 }
 #[contract]
 pub struct ClaimToken;
+/// Last-resort renewal: only in the instance's final 7 days, to 30 days. Mainnet gives every new
+/// entry 120 days, so token calls are rent-free until day 113 after deploy. Before, every call more
+/// than a day after the last renewal paid about a day of code rent.
+const RENEW_BELOW: u32 = 7 * 17_280;
+const RENEW_TO: u32 = 30 * 17_280;
 fn meta(env: &Env) -> Metadata {
-    env.storage().instance().extend_ttl(
-        env.storage().max_ttl().saturating_sub(17_280),
-        env.storage().max_ttl(),
-    );
+    let max = env.storage().max_ttl();
+    env.storage().instance().extend_ttl(RENEW_BELOW, RENEW_TO.min(max));
     env.storage()
         .instance()
         .get(&symbol_short!("meta"))

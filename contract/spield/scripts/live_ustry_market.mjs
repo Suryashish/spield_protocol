@@ -323,13 +323,14 @@ const wasmFile = (n) => path.join(root, 'target/wasm32v1-none/release', `${n}.wa
 const sha = (n) => createHash('sha256').update(fs.readFileSync(wasmFile(n))).digest('hex');
 const str = (s) => nativeToScVal(s, { type: 'string' });
 const sym = (s) => xdr.ScVal.scvSymbol(s);
-function seriesParams({ max_age, grace, max_apr_bps, cap, window }) {
+function seriesParams({ max_age, grace, max_apr_bps, cap, split_cap, window }) {
   // A contracttype struct is a symbol-keyed map with keys in sorted order.
   return xdr.ScVal.scvMap([
     new xdr.ScMapEntry({ key: sym('cap'), val: i128(cap) }),
     new xdr.ScMapEntry({ key: sym('grace'), val: u64(grace) }),
     new xdr.ScMapEntry({ key: sym('max_age'), val: u64(max_age) }),
     new xdr.ScMapEntry({ key: sym('max_apr_bps'), val: u32(max_apr_bps) }),
+    new xdr.ScMapEntry({ key: sym('split_cap'), val: i128(split_cap) }),
     new xdr.ScMapEntry({ key: sym('window'), val: u32(window) }),
   ]);
 }
@@ -379,7 +380,7 @@ async function partB() {
     j.lastPublish = lastPublish = t0;
     j.expiry = t0 + 100 * 60;
     save();
-    j.series = await c.create(admin, hashes.spield_ustry_series, [address(admin.publicKey()), address(assetC), address(j.nav), u64(j.expiry), seriesParams({ max_age: 3600, grace: 86_400, max_apr_bps: 2000, cap: 1_000_000n * UNIT, window: 16 })]);
+    j.series = await c.create(admin, hashes.spield_ustry_series, [address(admin.publicKey()), address(assetC), address(j.nav), u64(j.expiry), seriesParams({ max_age: 3600, grace: 86_400, max_apr_bps: 2000, cap: 1_000_000n * UNIT, split_cap: 1_000_000n * UNIT, window: 16 })]);
     save();
     j.tokens = [];
     for (const [kind, name] of ['receipt', 'PT', 'YT'].entries())
@@ -465,10 +466,15 @@ async function partB() {
   const ptToSell = pt1 > 0n ? pt1 : (await bal(s.pt, tp)) / 2n;
   await call(trader, M, 'swap_exact_pt_for_asset', [address(tp), i128(ptToSell), i128(0), u32(0)], '[B] PT sale works while the series is paused');
   await call(admin, s.series, 'set_paused', [nativeToScVal(false)], '[B] series unpaused');
-  const st = await v(s.series, 'state');
-  await call(admin, s.series, 'set_cap', [i128(st.receipts + st.backing + 1n)], '[B] series cap set to current exposure');
-  await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 124, '[B] full series cap refuses YT buys (#124 SeriesCapReached)');
-  await call(admin, s.series, 'set_cap', [i128(1_000_000n * UNIT)], '[B] series cap restored');
+  // Separate caps (USTRY-ISSUES #11): a full receipt cap leaves YT buys open, a full split cap closes them.
+  let st = await v(s.series, 'state');
+  await call(admin, s.series, 'set_cap', [i128(st.receipts > 0n ? st.receipts : 1n)], '[B] series receipt cap set to current receipts');
+  await call(trader, M, 'buy_yt_exact_out', buyYtArgs((await v(M, 'quote_buy_yt', [i128(5n * UNIT)])) * 2n), '[B] YT buy still works with the receipt cap full');
+  st = await v(s.series, 'state');
+  await call(admin, s.series, 'set_split_cap', [i128(st.backing + 1n)], '[B] series split cap set to current backing');
+  await expectRefusal(trader, M, 'buy_yt_exact_out', buyYtArgs(big), 124, '[B] full split cap refuses YT buys (#124 SeriesCapReached)');
+  await call(admin, s.series, 'set_split_cap', [i128(1_000_000n * UNIT)], '[B] series split cap restored');
+  await call(admin, s.series, 'set_cap', [i128(1_000_000n * UNIT)], '[B] series receipt cap restored');
   passed('seriesPauseCap');
   }
 

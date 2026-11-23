@@ -15,8 +15,17 @@
 //! | Finalization needed a fresh pre-expiry sample; one late relay locked PT/YT for ever | Finalizes on a **post-expiry sample**, or after a **grace period** without calling the oracle at all. No feed behaviour can brick it. |
 //! | Any accepted price moved the high-water mark | High-water may rise at most `max_apr_bps` per year, twice bounded: **per step**, from the current mark over the time since the previous folded sample (so unused allowance never builds up for one print to spend), and **in total**, linearly from the seed (so steps never compound past it). A spiked or compromised feed cannot move USTRY from PT to YT faster than that. |
 //!
-//! It also adopts Blend-v2 operations: configurable cap, two-step admin rotation, and
+//! It also adopts Blend-v2 operations: configurable caps, two-step admin rotation, and
 //! upgrades behind the shared 24h-minimum timelock.
+//!
+//! ## Two caps, so parked receipts cannot block minting
+//! `cap` limits unsplit **receipts**; `split_cap` limits **backing**, the USTRY behind PT and YT.
+//! A plain `deposit` counts against `cap` only. `split` and `deposit_split` count against
+//! `split_cap` only (a `deposit_split` holds its receipts for no longer than the call). Receipts
+//! need no price and can be withdrawn at will, so anyone could otherwise fill a single shared cap
+//! with them at no cost and close PT/YT minting, and with it every market YT buy. With separate
+//! caps a receipt squatter fills only the receipt cap. Filling `split_cap` takes a fresh NAV and
+//! holding real PT and YT, which is ordinary use; the admin can raise either cap at any time.
 //!
 //! ## Why exits on the stored state are safe
 //! A combine burns `face` PT and `face` YT and pays `face·f + face·(f_entry − f) = face·f_entry`
@@ -41,7 +50,15 @@ pub const PRICE_SCALE: i128 = 100_000_000;
 pub const FACTOR_SCALE: i128 = 1_000_000_000_000_000_000;
 const PRICE_DECIMALS: u32 = 8;
 const YEAR: i128 = 365 * 24 * 3600;
+/// Holdings (each user's own small entry) are topped back up to the maximum once they have lost 30
+/// days, so a held position never archives; the rent is a fraction of a cent.
 const TTL_LO: u32 = 30 * 17_280;
+/// The instance (and the series code) is renewed on use only in its last 7 days, and then only to
+/// 30 days, by whichever transaction gets there first. Mainnet gives every new entry 120 days, so
+/// with no prepay a series is rent-free for every user until day 113 after deploy: a 60-day term,
+/// the 7-day grace and about 46 days of exits. `scripts/prepay_ttl.mjs` can buy more, opt-in.
+const RENEW_BELOW: u32 = 7 * 17_280;
+const RENEW_TO: u32 = 30 * 17_280;
 /// Feed timestamps may lead the ledger clock by this much (packages are signed off-chain).
 const MAX_SKEW: u64 = 60;
 
@@ -110,8 +127,11 @@ pub struct Params {
     pub grace: u64,
     /// Maximum high-water growth per year of observation time, bps. 1 … 10,000.
     pub max_apr_bps: u32,
-    /// Ceiling on `receipts + backing`, token units.
+    /// Ceiling on unsplit `receipts`, token units. Gates plain `deposit` only.
     pub cap: i128,
+    /// Ceiling on `backing` (the USTRY behind PT and YT), token units. Gates `split` and
+    /// `deposit_split` only.
+    pub split_cap: i128,
     /// Records requested per fold. 2 … 32.
     pub window: u32,
 }
@@ -128,6 +148,8 @@ pub struct Config {
     pub max_age: u64,
     pub grace: u64,
     pub max_apr_bps: u32,
+    /// Receipt cap (see [`Params::cap`]). The split cap lives under its own key, read with
+    /// [`UstrySeries::split_cap`], so this struct keeps the layout the market contract decodes.
     pub cap: i128,
     pub window: u32,
 }
@@ -158,7 +180,9 @@ pub struct Holding {
     pub accrued: i128,
 }
 
-/// Read-only health snapshot for the app. `entry_open` is exactly what `split` will check.
+/// Read-only health snapshot for the app. `entry_open` is what `split` checks about the NAV, pause
+/// and expiry; it does not include the split cap (read [`UstrySeries::split_cap`] and compare with
+/// `state.backing`). The layout is fixed: the market contract decodes it.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Status {
@@ -179,6 +203,7 @@ enum Key {
     Config,
     State,
     Holding(Address),
+    SplitCap,
 }
 
 #[contractevent]
@@ -196,10 +221,17 @@ pub struct PausedSet {
     pub paused: bool,
 }
 
-/// Admin changed the deposit cap.
+/// Admin changed the receipt cap (plain deposits).
 #[contractevent]
 #[derive(Clone)]
 pub struct CapSet {
+    pub cap: i128,
+}
+
+/// Admin changed the split cap (PT/YT minting, including market YT buys).
+#[contractevent]
+#[derive(Clone)]
+pub struct SplitCapSet {
     pub cap: i128,
 }
 
@@ -216,8 +248,20 @@ struct Fold {
 /// Fold every new sample at or before expiry into the high-water mark.
 ///
 /// `Err` means the feed could not be trusted this call: unreachable, wrong base or decimals,
-/// empty, out of order, non-positive or future-dated. Callers decide what that means —
-/// new exposure refuses, exits keep the stored state.
+/// malformed or oversize response, timestamps out of order or duplicated, or not a single usable
+/// record. Callers decide what that means — new exposure refuses, exits keep the stored state.
+///
+/// An individually invalid record (non-positive price, timestamp beyond the allowed clock skew)
+/// is **skipped**, not fatal. Why skip rather than "fold the prefix and stop": a window keeps a
+/// bad record for days, and stopping at it would also drop every valid record after it, so one
+/// glitch would still freeze the fold and, near maturity, push `finalize` onto the grace path
+/// that pays YT nothing. Skipping gives a hostile feed nothing new: the folded result equals
+/// folding the list with those records removed, and a feed can already return any strictly
+/// ordered list it likes. A skipped record moves neither the fold cursor nor the high-water
+/// mark, so the step bound still measures time from the last record actually folded (no
+/// allowance builds up) and the linear-from-seed bound is untouched. Ordering stays a
+/// whole-response rule and is checked on every record, valid or not, so nothing is ever folded
+/// twice.
 fn fold(env: &Env, cfg: &Config, mut state: State) -> Result<Fold, SeriesError> {
     let client = Sep40Client::new(env, &cfg.oracle);
     let usd = Asset::Other(Symbol::new(env, "USD"));
@@ -244,12 +288,18 @@ fn fold(env: &Env, cfg: &Config, mut state: State) -> Result<Fold, SeriesError> 
     let now = env.ledger().timestamp();
     let mut prev: Option<u64> = None;
     let mut boundary = false;
+    let mut usable = false;
     for i in 0..n {
         let p = records.get(if descending { n - 1 - i } else { i }).unwrap();
-        if p.price <= 0 || p.timestamp > now + MAX_SKEW || prev.is_some_and(|t| p.timestamp <= t) {
+        if prev.is_some_and(|t| p.timestamp <= t) {
             return Err(SeriesError::OracleUnavailable);
         }
         prev = Some(p.timestamp);
+        // Individually invalid: costs only itself (see above). It also proves no boundary.
+        if p.price <= 0 || p.timestamp > now + MAX_SKEW {
+            continue;
+        }
+        usable = true;
         if p.timestamp >= cfg.expiry {
             boundary = true;
         }
@@ -277,6 +327,10 @@ fn fold(env: &Env, cfg: &Config, mut state: State) -> Result<Fold, SeriesError> 
             }
         }
         state.last_observation = p;
+    }
+    // A response with no usable record at all is a broken feed, as before.
+    if !usable {
+        return Err(SeriesError::OracleUnavailable);
     }
     Ok(Fold { state, boundary })
 }
@@ -345,6 +399,7 @@ impl UstrySeries {
             || !(86_400..=7_776_000).contains(&params.grace)
             || !(1..=10_000).contains(&params.max_apr_bps)
             || params.cap <= 0
+            || params.split_cap <= 0
             || !(2..=32).contains(&params.window)
         {
             panic_with_error!(&env, SeriesError::Config);
@@ -394,6 +449,11 @@ impl UstrySeries {
             .iter()
             .max_by_key(|p| p.timestamp)
             .unwrap_or_else(|| panic_with_error!(&env, SeriesError::OracleUnavailable));
+        // The seed anchors the high-water mark, so it must be a record `fold` itself would use:
+        // positive and not dated beyond the allowed clock skew.
+        if newest.price <= 0 || newest.timestamp > env.ledger().timestamp() + MAX_SKEW {
+            panic_with_error!(&env, SeriesError::OracleUnavailable);
+        }
         let mut first = seed;
         first.high_water = newest.price;
         first.factor = inverse(&env, newest.price).unwrap_or_else(|e| panic_with_error!(&env, e));
@@ -407,6 +467,7 @@ impl UstrySeries {
             panic_with_error!(&env, SeriesError::OracleStale);
         }
         env.storage().instance().set(&Key::Config, &cfg);
+        env.storage().instance().set(&Key::SplitCap, &params.split_cap);
         save_state(&env, &state);
         governance::init(&env);
     }
@@ -443,29 +504,54 @@ impl UstrySeries {
         PausedSet { paused }.publish(&env);
     }
 
-    /// Gates deposits only; lowering it below current exposure blocks entry, never exit.
+    /// Receipt cap: gates plain `deposit` only. Lowering it below the current receipts blocks
+    /// new receipts, never a withdrawal or a split.
     pub fn set_cap(env: Env, cap: i128) {
         let mut cfg = config(&env);
         cfg.admin.require_auth();
         if cap <= 0 {
             panic_with_error!(&env, SeriesError::Config);
         }
+        // A series upgraded from a single-cap build has no split cap stored and reads `cap` for it.
+        // Pin that value first, or lowering the receipt cap would silently close minting too.
+        if !env.storage().instance().has(&Key::SplitCap) {
+            env.storage().instance().set(&Key::SplitCap, &cfg.cap);
+        }
         cfg.cap = cap;
         env.storage().instance().set(&Key::Config, &cfg);
         CapSet { cap }.publish(&env);
     }
 
-    // ------------------------------------------------------------ entry (strict NAV)
-
-    /// Receipts need no price; they are refused only when paused, expired or over the cap.
-    pub fn deposit(env: Env, owner: Address, amount: i128) {
-        owner.require_auth();
-        deposit_inner(&env, &owner, amount);
+    /// Split cap: gates `split` and `deposit_split` (and so market YT buys). Lowering it below
+    /// the current backing blocks new PT/YT, never a combine, redeem or claim.
+    pub fn set_split_cap(env: Env, cap: i128) {
+        let cfg = config(&env);
+        cfg.admin.require_auth();
+        if cap <= 0 {
+            panic_with_error!(&env, SeriesError::Config);
+        }
+        env.storage().instance().set(&Key::SplitCap, &cap);
+        SplitCapSet { cap }.publish(&env);
     }
 
+    /// Ceiling on `backing`. A series upgraded from a build without it reads its `cap`.
+    pub fn split_cap(env: Env) -> i128 {
+        split_cap(&env)
+    }
+
+    // ------------------------------------------------------------ entry (strict NAV)
+
+    /// Receipts need no price; they are refused only when paused, expired or over the receipt cap.
+    pub fn deposit(env: Env, owner: Address, amount: i128) {
+        owner.require_auth();
+        deposit_inner(&env, &owner, amount, true);
+    }
+
+    /// Counts against the split cap only: the receipts it creates are split in the same call,
+    /// so a full receipt cap cannot block it.
     pub fn deposit_split(env: Env, owner: Address, amount: i128, min_face: i128) -> i128 {
         owner.require_auth();
-        deposit_inner(&env, &owner, amount);
+        deposit_inner(&env, &owner, amount, false);
         split_inner(&env, &owner, amount, min_face)
     }
 
@@ -631,6 +717,11 @@ impl UstrySeries {
         if amount < 0 {
             panic_with_error!(&env, SeriesError::Amount);
         }
+        // A zero burn changes nothing, so it must not settle (or otherwise touch) the owner's
+        // holding: `burn_from` with a zero allowance lets a stranger reach this call.
+        if amount == 0 {
+            return;
+        }
         let mut state = Self::state(env.clone());
         let mut h = holding(&env, &from);
         match kind {
@@ -664,6 +755,11 @@ impl UstrySeries {
     /// Permissionless. Freezes PT/YT allocations once the series can prove it has seen every
     /// pre-expiry sample (a sample at/after expiry exists), or once `expiry + grace` has passed.
     /// Neither path needs the feed to be healthy at the time, so finalization cannot be bricked.
+    ///
+    /// The grace path reads **no** oracle, by design (USTRY-ISSUES decision 2): even a bounded
+    /// read would need a fallback for a feed that burns the whole budget, in the one function that
+    /// must never fail. The cost is that prints nobody folded do not reach YT, so callers `sync()`
+    /// first when folding would move the factor; the SDK, dApp and keeper all do.
     pub fn finalize(env: Env) -> State {
         let cfg = config(&env);
         let stored = Self::state(env.clone());
@@ -796,13 +892,16 @@ impl UstrySeries {
         governance::code_hash(&env)
     }
     pub fn version(env: Env) -> soroban_sdk::String {
-        soroban_sdk::String::from_str(&env, "spield-ustry-series-0.2.0")
+        soroban_sdk::String::from_str(&env, "spield-ustry-series-0.4.0")
     }
 }
 
 // ------------------------------------------------------------------ helpers
 
-fn deposit_inner(env: &Env, owner: &Address, amount: i128) {
+/// `receipt_cap`: whether these receipts count against the receipt cap. False only for
+/// `deposit_split`, whose receipts are split in the same call: it is held to the split cap
+/// instead, checked here too so that an over-cap call fails with `Cap` before any USTRY moves.
+fn deposit_inner(env: &Env, owner: &Address, amount: i128, receipt_cap: bool) {
     positive(env, amount);
     let cfg = config(env);
     if env.ledger().timestamp() >= cfg.expiry {
@@ -810,7 +909,12 @@ fn deposit_inner(env: &Env, owner: &Address, amount: i128) {
     }
     exposure(env, &cfg);
     let mut state = UstrySeries::state(env.clone());
-    if add(env, add(env, state.receipts, state.backing), amount) > cfg.cap {
+    let over = if receipt_cap {
+        add(env, state.receipts, amount) > cfg.cap
+    } else {
+        add(env, state.backing, amount) > split_cap(env)
+    };
+    if over {
         panic_with_error!(env, SeriesError::Cap);
     }
     let mut h = holding(env, owner);
@@ -833,7 +937,12 @@ fn split_inner(env: &Env, owner: &Address, amount: i128, min_face: i128) -> i128
         panic_with_error!(env, SeriesError::Expired);
     }
     exposure(env, &cfg);
-    let mut state = strict(env, &cfg, UstrySeries::state(env.clone()));
+    let stored = UstrySeries::state(env.clone());
+    // Checked before the oracle is read: a full cap costs the caller no fold.
+    if add(env, stored.backing, amount) > split_cap(env) {
+        panic_with_error!(env, SeriesError::Cap);
+    }
+    let mut state = strict(env, &cfg, stored);
     let face = floor(env, amount, FACTOR_SCALE, state.factor);
     positive(env, face);
     if face < min_face {
@@ -874,6 +983,12 @@ fn exposure(env: &Env, cfg: &Config) {
 }
 fn config(env: &Env) -> Config {
     env.storage().instance().get(&Key::Config).unwrap()
+}
+fn split_cap(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&Key::SplitCap)
+        .unwrap_or_else(|| config(env).cap)
 }
 fn floor(env: &Env, a: i128, b: i128, d: i128) -> i128 {
     mul_div_floor(env, a, b, d).unwrap_or_else(|_| panic_with_error!(env, SeriesError::Math))
@@ -925,10 +1040,12 @@ fn save_holding(env: &Env, owner: &Address, h: &Holding) {
 }
 fn save_state(env: &Env, state: &State) {
     env.storage().instance().set(&Key::State, state);
+    // Last resort only (see RENEW_BELOW): a renewal happens only in the instance's final week,
+    // rather than let it archive.
     let max = env.storage().max_ttl();
     env.storage()
         .instance()
-        .extend_ttl(max.saturating_sub(TTL_LO), max);
+        .extend_ttl(RENEW_BELOW, RENEW_TO.min(max));
 }
 fn assert_custody(env: &Env, cfg: &Config, state: &State) {
     if token::Client::new(env, &cfg.asset).balance(&env.current_contract_address())
@@ -942,3 +1059,9 @@ fn assert_custody(env: &Env, cfg: &Config, state: &State) {
 mod test;
 #[cfg(all(test, feature = "fork-tests"))]
 mod fork_test;
+#[cfg(test)]
+mod review_a_test;
+#[cfg(test)]
+mod review_c_test;
+#[cfg(test)]
+mod fold_invalid_test;

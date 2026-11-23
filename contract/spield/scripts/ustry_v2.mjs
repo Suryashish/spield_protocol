@@ -25,7 +25,8 @@ export const PROFILES = Object.freeze({
     // Etherfuse sandbox USTRY (issuer GC3CW7…) — no RedStone feed exists for it.
     asset: 'CCUGMX7HX6CH6T4XNPALQ7HCVU37RLUNHAYNSAIALTPFHFQVIRIHALBC',
     oracle: null, // deployed: spield-ustry-nav
-    params: { max_age: 46_800, grace: 3 * 86_400, max_apr_bps: 2_000, cap: '10000000000', window: 16 },
+    // cap: unsplit receipts; split_cap: backing behind PT/YT (USTRY-ISSUES #11). 1,000 USTRY each.
+    params: { max_age: 46_800, grace: 3 * 86_400, max_apr_bps: 2_000, cap: '10000000000', split_cap: '10000000000', window: 16 },
     nav: { min_interval: 3_600, max_move_bps: 500 },
     term: 30 * 86_400,
     oracleWasm: null, // our own spield-ustry-nav; its hash is recorded at deploy
@@ -44,13 +45,26 @@ export const PROFILES = Object.freeze({
     //  * max_age 90,000 s (25 h) — RedStone's 12 h heartbeat lands at 43,210–43,220 s, so 13 h left
     //    only ~1 h before one late print closed entry. A stale split is zero-sum within the
     //    splitter's own PT/YT, so the wider window costs other holders nothing.
-    //  * cap 1,000 USTRY. Raise only together with pool depth (MN-L2).
-    params: { max_age: 90_000, grace: 7 * 86_400, max_apr_bps: 800, cap: '10000000000', window: 16 },
+    //  * split_cap 1,000 USTRY of backing behind PT/YT: what YT buys and pool depth draw on. Raise
+    //    only together with pool depth (MN-L2).
+    //  * cap 1,000 USTRY of unsplit receipts, a separate bucket (USTRY-ISSUES #11) so parked
+    //    receipts cannot close minting. Receipts never reach the pool. Total at risk is the sum.
+    params: { max_age: 90_000, grace: 7 * 86_400, max_apr_bps: 800, cap: '10000000000', split_cap: '10000000000', window: 16 },
     nav: null,
     term: 30 * 86_400,
     // RedStone SEP-40 wrapper code as verified on 2026-10-25 and again on 2026-11-21. The keeper
     // alerts if it changes: the owner can swap it without a timelock.
     oracleWasm: '5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a',
+    // RedStone's owner can repoint a feed (update_feed / remove_feed) or hand the contract to another
+    // owner with no code change and no timelock, so the code hash alone does not cover it
+    // (USTRY-ISSUES.md #16). The keeper alerts if the AssetToFeed mapping for the USTRY SAC or the
+    // instance owner differs from these, both read on chain on 2026-11-22 (probe_ustry_oracle.mjs).
+    oracleFeed: 'USTRY',
+    oracleOwner: 'GCXYXZHRDYGY56JTAQX4EKURGGJLIW2RSIMFADVS5BDK3AT6GZWPLUFY',
+    // Etherfuse's public mainnet NAV (the endpoint probe_ustry_oracle.mjs reads). The keeper compares
+    // RedStone's lastprice with it. The testnet sandbox NAV is what our own relay publishes, so
+    // there is nothing independent to compare on testnet.
+    navApi: 'https://api.etherfuse.com/lookup/tokens/cost/ustry',
     horizon: 'https://horizon.stellar.org',
   },
 });
@@ -237,19 +251,56 @@ export function client(network) {
 }
 
 /**
- * Whether a Horizon account record is a real multisig for Soroban admin calls: no single key can
- * reach the medium threshold (which `require_auth` on a source/classic account uses), and at least
- * two keys can. Returns `{ ok, reason, signers, threshold }`.
+ * Whether a Horizon account record is a real multisig for Soroban admin calls (USTRY-ISSUES.md #3).
+ *
+ * Two thresholds matter. `require_auth` for a classic account uses the MEDIUM threshold, so the
+ * admin calls need `med`. Changing signers or thresholds (SetOptions) needs the HIGH threshold, so
+ * whoever can reach `high` alone can rewrite the signer set and take the account whatever `med` says.
+ * An account with three weight-1 signers, med 2 and high 1 therefore looks like a 2-of-3 but is
+ * really one key. The account passes only if ALL of these hold:
+ *   - at least two active signers, all plain ed25519 keys (the master key counts like any other)
+ *   - high >= med
+ *   - no single signer, the master key included, reaches med, and none reaches high
+ *   - at least two distinct keys are needed to reach high (and to reach med)
+ *   - the signers together can reach both thresholds, so the account is not locked
+ * Returns `{ ok, reason, failures, signers, threshold (med), high, minForMed, minForHigh }`.
  */
 export function multisigReport(acct) {
-  if (!acct) return { ok: false, reason: 'account does not exist' };
+  if (!acct) return { ok: false, reason: 'account does not exist', failures: ['account does not exist'] };
   const signers = (acct.signers ?? []).filter((s) => s.weight > 0);
-  const threshold = Math.max(1, acct.thresholds?.med_threshold ?? 0);
-  const heaviest = Math.max(0, ...signers.map((s) => s.weight));
-  const total = signers.reduce((n, s) => n + s.weight, 0);
-  if (signers.length < 2) return { ok: false, reason: `${signers.length} active signer(s)`, signers, threshold };
-  if (heaviest >= threshold)
-    return { ok: false, reason: `one key (weight ${heaviest}) meets the medium threshold ${threshold}`, signers, threshold };
-  if (total < threshold) return { ok: false, reason: `signers total ${total} < threshold ${threshold}: unusable`, signers, threshold };
-  return { ok: true, reason: `${signers.length} signers, medium threshold ${threshold}`, signers, threshold };
+  // A threshold of 0 still needs one valid signature, so it behaves as 1.
+  const med = Math.max(1, Number(acct.thresholds?.med_threshold ?? 0));
+  const high = Math.max(1, Number(acct.thresholds?.high_threshold ?? 0));
+  const weights = signers.map((s) => s.weight).sort((a, b) => b - a);
+  const heaviest = weights[0] ?? 0;
+  const total = weights.reduce((n, w) => n + w, 0);
+  const keysNeeded = (t) => {
+    let sum = 0;
+    for (const [i, w] of weights.entries()) if ((sum += w) >= t) return i + 1;
+    return Infinity;
+  };
+  const minForMed = keysNeeded(med);
+  const minForHigh = keysNeeded(high);
+  const failures = [];
+  const odd = signers.filter((s) => s.type !== undefined && s.type !== 'ed25519_public_key');
+  if (signers.length < 2) failures.push(`${signers.length} active signer(s)`);
+  if (odd.length) failures.push(`${odd.length} signer(s) are not plain ed25519 keys (${odd.map((s) => s.type).join(', ')})`);
+  if (high < med) failures.push(`high threshold ${high} is below the medium threshold ${med}: signer changes need less than admin calls`);
+  if (heaviest >= med) failures.push(`one key (weight ${heaviest}) meets the medium threshold ${med}`);
+  if (heaviest >= high) failures.push(`one key (weight ${heaviest}) meets the high threshold ${high}, so it can change the signers and take the account`);
+  if (total < med || total < high) failures.push(`signers total ${total}, below threshold med ${med} / high ${high}: unusable`);
+  if (signers.length >= 2 && total >= high && minForHigh < 2) failures.push('fewer than two keys are needed to reach the high threshold');
+  const ok = failures.length === 0;
+  return {
+    ok,
+    reason: ok
+      ? `${signers.length} signers, medium threshold ${med}, high threshold ${high} (${minForMed} keys for medium, ${minForHigh} for high)`
+      : failures.join('; '),
+    failures,
+    signers,
+    threshold: med,
+    high,
+    minForMed,
+    minForHigh,
+  };
 }

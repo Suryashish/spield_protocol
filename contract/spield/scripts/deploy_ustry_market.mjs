@@ -22,14 +22,23 @@
 // the script stops and says so; re-run with --redeploy.
 // Mainnet requires the seed flags and --handoff-admin (or --no-seed / --single-key-admin).
 //
+// Before the first transaction (USTRY-ISSUES.md #3, #4): the local market WASM must hash to a line
+// of pinned-wasm/ustry-v2-release/SHA256SUMS (--allow-unpinned is testnet only; this machine's rustc
+// is only printed, the pin proves the build), the series must run the pinned code, RedStone must
+// still match its record (mainnet), and the --handoff-admin account must pass the multisig check. The market's on-chain code hash is
+// compared with the pinned hash right after it is created, before `initialize` and the seed.
+// A scheduled upgrade on the series, its claim tokens or the market blocks the handoff proposal.
+//
 // Resumable: steps are journalled privately under ~/.spield before the next starts. The result is
 // verified on chain, then written to frontend/src/lib/ustry-market-<network>-<label>.json, which
 // the app attaches to the matching series by address.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { assertNoPendingUpgrades, assertRedstoneReady, stackTargets } from './ustry_guards.mjs';
+import { prepay } from './prepay_ttl.mjs';
+import { assertReleaseBuild, pinnedHash, readManifestText } from './ustry_release.mjs';
 import { address, client, i128, json, keypair, multisigReport, u32 } from './ustry_v2.mjs';
 
 const SCALAR_12 = 1_000_000_000_000n;
@@ -82,6 +91,21 @@ const admin = keypair(adminKey);
 // Opening the pool needs the admin's signature (market M-1 fix), so the admin is the seeder.
 if (arg('seeder')) throw new Error('--seeder is gone: the market admin must fund the opening deposit');
 const seeder = seeding ? admin : null;
+if (handoff && handoff === admin.publicKey()) throw new Error('--handoff-admin must not be the deploying key');
+
+// ---------------------------------------------------------------- pre-flight: no transaction yet
+// 1. The market build is the pinned release build.
+const wasm = path.join(root, 'target/wasm32v1-none/release/spield_ustry_market.wasm');
+const { hashes: pinned } = assertReleaseBuild({
+  root,
+  network,
+  wasmPaths: [wasm],
+  allowUnpinned: flag('allow-unpinned'),
+});
+const wasmHash = pinned['spield_ustry_market.wasm'];
+// 2. RedStone still matches its record and will outlive the deploy (mainnet).
+if (network === 'mainnet') await assertRedstoneReady(c);
+// 3. The handoff account is a real multisig: no single key reaches medium or high.
 if (handoff) {
   const report = multisigReport(await c.account(handoff));
   console.log(`handoff admin ${handoff}: ${report.reason}`);
@@ -101,17 +125,24 @@ const journalFile = path.join(journalDir, `ustry-market-${network}-${label}.json
 const j = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
 const save = () => fs.writeFileSync(journalFile, json(j), { mode: 0o600 });
 
-const wasm = path.join(root, 'target/wasm32v1-none/release/spield_ustry_market.wasm');
-if (!fs.existsSync(wasm))
-  throw new Error('Build spield_ustry_market first: cargo build --release --target wasm32v1-none -p spield-ustry-market');
-const wasmHash = createHash('sha256').update(fs.readFileSync(wasm)).digest('hex');
-
 // ---------------------------------------------------------------- preflight
 const now = await c.ledgerTime();
 if (s.expiry <= now + 86_400) throw new Error('Series expires within a day: nothing worth trading');
 const cfg = await c.view(s.series, 'config');
 if (cfg.tokens.join() !== [s.receipt, s.pt, s.yt].join() || cfg.asset !== s.asset || cfg.asset !== p.asset)
   throw new Error('On-chain series identity differs from the series file');
+// On mainnet the series and its claim tokens must run the pinned release code too: a market built
+// on a series from another build would pass everything below. (Testnet series 2 is older code.)
+if (network === 'mainnet') {
+  const manifestText = readManifestText(root);
+  const want = { series: pinnedHash(manifestText, 'spield_ustry_series.wasm'), token: pinnedHash(manifestText, 'spield_rwa_token.wasm') };
+  if (!want.series || !want.token) throw new Error('SHA256SUMS has no real hash for the series or the claim token yet');
+  const got = [[s.series, want.series, 'series'], ...cfg.tokens.map((t, i) => [t, want.token, `claim token ${i}`])];
+  for (const [id, expected, what] of got) {
+    const h = (await c.contractInfo(id)).wasmHash;
+    if (h !== expected) throw new Error(`${what} ${id} runs code ${h}, not the pinned ${expected}`);
+  }
+}
 // Every fee-bearing trade pays the treasury in USTRY. A classic account needs a trustline, or every
 // such trade fails; refuse to deploy into that.
 if (treasury.startsWith('G')) {
@@ -125,8 +156,12 @@ if (treasury.startsWith('G')) {
 if (seeding && !j.seedFace) {
   const st = await c.view(s.series, 'status');
   if (!st.entry_open) throw new Error('Series entry is closed (stale/drawdown NAV, paused or capped): cannot split the seed now');
-  const used = BigInt(st.state.receipts) + BigInt(st.state.backing);
-  if (used + seedSplit > BigInt(cfg.cap)) throw new Error(`Seed split would exceed the series cap (${used} + ${seedSplit} > ${cfg.cap})`);
+  // The seed is a split, so it is held to the split cap. A series built before separate caps
+  // (no `split_cap` view) held receipts and backing to one shared cap.
+  const splitCap = await c.view(s.series, 'split_cap').catch(() => null);
+  const used = splitCap == null ? BigInt(st.state.receipts) + BigInt(st.state.backing) : BigInt(st.state.backing);
+  const limit = BigInt(splitCap ?? cfg.cap);
+  if (used + seedSplit > limit) throw new Error(`Seed split would exceed the series ${splitCap == null ? 'cap' : 'split cap'} (${used} + ${seedSplit} > ${limit})`);
   const held = BigInt(await c.view(s.asset, 'balance', [address(seeder.publicKey())]));
   if (held < seedSplit + seedSide) throw new Error(`Seeder holds ${held} USTRY units; the seed needs ${seedSplit + seedSide}`);
 }
@@ -142,15 +177,6 @@ if (flag('redeploy') && j.market) {
   save();
   console.log(`abandoned ${j.abandoned.at(-1)}; creating a fresh market`);
 }
-// 1. Split the seed PT first, so nothing but add_liquidity has to follow initialize.
-if (seeding && !j.seedFace) {
-  const r = await c.send(seeder, s.series, 'deposit_split', [
-    address(seeder.publicKey()), i128(seedSplit), i128(0n),
-  ]);
-  j.seedFace = String(r.value);
-  save();
-  console.log(`seed split: ${seedSplit} USTRY -> ${j.seedFace} PT + YT face (${r.hash})`);
-}
 // Deployed with the SDK (no Stellar CLI needed): install the WASM, then instantiate it.
 if (!j.wasmInstalled) {
   const installed = await c.upload(admin, fs.readFileSync(wasm));
@@ -162,6 +188,23 @@ if (!j.market) {
   j.market = await c.create(admin, wasmHash, [address(admin.publicKey()), address(treasury)]);
   save();
   console.log(`market: ${j.market}`);
+}
+// Prove the new market runs the pinned code BEFORE initialize and the seed. Also on a re-run, so a
+// market that was journalled but is wrong is never initialized.
+if (!j.initialized) {
+  const onChain = (await c.contractInfo(j.market)).wasmHash;
+  if (onChain !== wasmHash)
+    throw new Error(`market ${j.market} runs code ${onChain}, not the pinned ${wasmHash}. Nothing irreversible has run on it; do not initialize or seed it.`);
+}
+// 1. Split the seed PT after the market is proven to run the pinned code and before `initialize`, so
+//    nothing but add_liquidity has to follow initialize.
+if (seeding && !j.seedFace) {
+  const r = await c.send(seeder, s.series, 'deposit_split', [
+    address(seeder.publicKey()), i128(seedSplit), i128(0n),
+  ]);
+  j.seedFace = String(r.value);
+  save();
+  console.log(`seed split: ${seedSplit} USTRY -> ${j.seedFace} PT + YT face (${r.hash})`);
 }
 if (!j.initialized) {
   const r = await c.send(admin, j.market, 'initialize', [
@@ -229,8 +272,27 @@ if (seededNow) {
 console.log(json({ checks }));
 if (!Object.values(checks).every(Boolean)) throw new Error('On-chain verification failed');
 
+// Optional rent prepay (--prepay; USTRY-ISSUES decision 4). Off by default: mainnet gives every
+// new contract 120 days and the contracts renew only in their final 7 days, so with no prepay a
+// series is rent-free for every user until day 113 after deploy (a 60-day term, grace and about
+// 46 days of exits). Pass --prepay for a longer series or exit window: it extends every instance
+// and code entry to expiry + --exit-days (default 30) + 7 days, paying only missing days;
+// --prepay-max-xlm (default 150 on mainnet) caps the spend.
+if (!j.prepaid && flag('prepay')) {
+  await prepay({
+    network, keySpec: adminKey, contracts: [m], expiry: s.expiry,
+    exitDays: Number(arg('exit-days', '30')), maxFee: network === 'mainnet' ? BigInt(Math.round(Number(arg('prepay-max-xlm', '150')) * 1e7)) : null,
+  });
+  j.prepaid = true;
+  save();
+}
+
 // Hand the market to the multisig. It gains nothing until it calls accept_admin itself.
 if (handoff && marketAdmin !== handoff) {
+  // A scheduled upgrade survives accept_admin: never hand over a stack that is already armed.
+  await assertNoPendingUpgrades((id, method) => c.view(id, method), stackTargets({ series: s.series, tokens: cfg.tokens, market: m }), {
+    action: `propose ${handoff} as market admin`,
+  });
   if ((await v('pending_admin')) !== handoff) {
     const r = await c.send(admin, m, 'propose_admin', [address(handoff)]);
     console.log(`propose_admin(${handoff}): ${r.hash}`);

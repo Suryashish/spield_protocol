@@ -6,8 +6,17 @@
 //                              --handoff-admin <multisig G…>
 //
 // Mainnet requires `--handoff-admin`: an account no single key controls. The deploy key proposes
-// it as admin after verification; the multisig then accepts with `ustry_admin_accept.mjs`. Every
-// contract's on-chain code hash is checked against the local build before anything is handed over.
+// it as admin after verification; the multisig then accepts with `ustry_admin_accept.mjs`.
+//
+// Order of work (USTRY-ISSUES.md #3, #4, #13): everything that can be checked without a transaction
+// is checked first. Nothing is deployed until
+//   1. the local WASMs hash to lines of pinned-wasm/ustry-v2-release/SHA256SUMS (--allow-unpinned is
+//      testnet only). The pin proves which build is deployed, so this machine's rustc is only
+//      printed; the compiler matters when FILLING the manifest (node ustry_release.mjs fill),
+//   2. on mainnet, RedStone's code hash, USTRY feed mapping, owner and TTL match the record, and
+//   3. the --handoff-admin account passes the multisig check (medium AND high threshold).
+// Each contract's on-chain code hash is then compared with the pinned hash right after it is
+// created and before `bind_tokens`; a scheduled upgrade blocks the handoff proposal.
 //
 // Resumable: each step is journalled (privately, under ~/.spield) before the next starts, so a
 // crash never deploys a second copy. The result is verified on chain, then written to
@@ -15,10 +24,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fetchNav } from './ustry_nav.mjs';
+import { assertNoPendingUpgrades, assertRedstoneReady, stackTargets } from './ustry_guards.mjs';
+import { prepay } from './prepay_ttl.mjs';
+import { assertReleaseBuild } from './ustry_release.mjs';
 import { address, client, json, keypair, multisigReport, stellarAsset, u32 } from './ustry_v2.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -44,14 +55,35 @@ if (handoff && !/^G[A-Z2-7]{55}$/.test(handoff)) throw new Error('--handoff-admi
 if (network === 'mainnet' && !handoff && !flag('single-key-admin'))
   throw new Error('Mainnet needs --handoff-admin <multisig G…> (or --single-key-admin to accept the risk)');
 const c = client(network);
+const p = c.profile;
+const admin = keypair(adminKey);
+if (handoff && handoff === admin.publicKey()) throw new Error('--handoff-admin must not be the deploying key');
+
+// ---------------------------------------------------------------- pre-flight: no transaction yet
+const wasm = (name) => path.join(root, 'target/wasm32v1-none/release', `${name}.wasm`);
+const wasmNames = ['spield_ustry_series', 'spield_rwa_token', ...(p.oracle ? [] : ['spield_ustry_nav'])];
+// 1. The build is the pinned release build (its hash is in SHA256SUMS; the local toolchain is informational).
+const { hashes: pinned } = assertReleaseBuild({
+  root,
+  network,
+  wasmPaths: wasmNames.map(wasm),
+  optionalNames: ['spield_ustry_nav.wasm'], // testnet-only feed; checked only if SHA256SUMS lists it
+  allowUnpinned: flag('allow-unpinned'),
+  needStellarCli: true,
+});
+const hash = (name) => pinned[`${name}.wasm`];
+// 2. The oracle is the one we reviewed, will outlive the deploy, and still maps USTRY to its feed.
+if (network === 'mainnet') {
+  const rs = await assertRedstoneReady(c);
+  console.log(`RedStone ${p.oracle}: code ${rs.wasmHash.slice(0, 12)}…, feed ${rs.mapping}, owner ${rs.owner}`);
+}
+// 3. The handoff account is a real multisig: no single key reaches medium or high.
 if (handoff) {
   const report = multisigReport(await c.account(handoff));
   console.log(`handoff admin ${handoff}: ${report.reason}`);
   if (!report.ok && network === 'mainnet')
     throw new Error(`--handoff-admin is not a usable multisig: ${report.reason}`);
 }
-const p = c.profile;
-const admin = keypair(adminKey);
 
 const journalDir = path.join(os.homedir(), '.spield');
 fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 });
@@ -59,26 +91,35 @@ const journalFile = path.join(journalDir, `ustry-v2-${network}-${label}.json`);
 const j = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
 const save = () => fs.writeFileSync(journalFile, json(j), { mode: 0o600 });
 
-const wasm = (name) => path.join(root, 'target/wasm32v1-none/release', `${name}.wasm`);
-const hash = (name) => createHash('sha256').update(fs.readFileSync(wasm(name))).digest('hex');
-for (const n of ['spield_ustry_series', 'spield_rwa_token', ...(p.oracle ? [] : ['spield_ustry_nav'])])
-  if (!fs.existsSync(wasm(n))) throw new Error(`Build ${n} first: stellar contract build`);
-
-function deploy(step, name, ctor) {
-  if (j[step]) return j[step];
-  const out = execFileSync(
-    'stellar',
-    [
-      'contract', 'deploy', '--wasm', wasm(name), '--source-account', adminKey,
-      '--rpc-url', p.rpc, '--network-passphrase', p.passphrase, '--', ...ctor,
-    ],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
-  ).trim().split('\n').at(-1);
-  if (!/^C[A-Z2-7]{55}$/.test(out)) throw new Error(`${step}: unexpected deploy output ${out}`);
-  j[step] = out;
-  save();
-  console.log(`${step}: ${out}`);
-  return out;
+/**
+ * Deploy one contract, or reuse the one the journal already holds, and prove it runs the pinned
+ * code: its on-chain hash must equal the hash of the WASM that SHA256SUMS pins. The check runs
+ * right after creation and on every re-run, always before `bind_tokens`. A wrong build stays in the
+ * journal so a re-run fails again instead of paying for a second deploy; clear the journal by hand
+ * only after reading why it failed.
+ */
+async function deploy(step, name, ctor) {
+  if (!j[step]) {
+    const out = execFileSync(
+      'stellar',
+      [
+        'contract', 'deploy', '--wasm', wasm(name), '--source-account', adminKey,
+        '--rpc-url', p.rpc, '--network-passphrase', p.passphrase, '--', ...ctor,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+    ).trim().split('\n').at(-1);
+    if (!/^C[A-Z2-7]{55}$/.test(out)) throw new Error(`${step}: unexpected deploy output ${out}`);
+    j[step] = out;
+    save();
+    console.log(`${step}: ${out}`);
+  }
+  const onChain = (await c.contractInfo(j[step])).wasmHash;
+  if (onChain !== hash(name))
+    throw new Error(
+      `${step} ${j[step]} runs code ${onChain}, not the pinned ${name} ${hash(name)}. ` +
+        'Nothing irreversible has run (no bind_tokens). Do not use this contract.',
+    );
+  return j[step];
 }
 
 const now = await c.ledgerTime();
@@ -93,13 +134,13 @@ if (!oracle) {
   if (publisher === admin.publicKey()) throw new Error('Publisher and admin must be different keys');
   const nav = await fetchNav();
   const t = await c.ledgerTime();
-  oracle = deploy('oracle', 'spield_ustry_nav', [
+  oracle = await deploy('oracle', 'spield_ustry_nav', [
     '--admin', admin.publicKey(), '--publisher', publisher, '--asset', p.asset,
     '--price', nav.price.toString(), '--timestamp', String(t),
     '--min_interval', String(fixture ? 60 : p.nav.min_interval), '--max_move_bps', String(p.nav.max_move_bps),
   ]);
 }
-const series = deploy('series', 'spield_ustry_series', [
+const series = await deploy('series', 'spield_ustry_series', [
   '--admin', admin.publicKey(), '--asset', p.asset, '--oracle', oracle,
   '--expiry', String(j.expiry), '--params', JSON.stringify(params),
 ]);
@@ -108,9 +149,9 @@ const names = [
   ['pt', 'Spield PT-USTRY', 'PT-USTRY'],
   ['yt', 'Spield YT-USTRY', 'YT-USTRY'],
 ];
-const tokens = names.map(([step, name, symbol], kind) =>
-  deploy(step, 'spield_rwa_token', ['--series', series, '--kind', String(kind), '--name', name, '--symbol', symbol]),
-);
+const tokens = [];
+for (const [kind, [step, name, symbol]] of names.entries())
+  tokens.push(await deploy(step, 'spield_rwa_token', ['--series', series, '--kind', String(kind), '--name', name, '--symbol', symbol]));
 if (!j.bound) {
   const cfg = await c.view(series, 'config');
   if (cfg.tokens.length === 0) {
@@ -135,6 +176,7 @@ const checks = {
     Number(cfg.grace) === params.grace &&
     Number(cfg.max_apr_bps) === params.max_apr_bps &&
     String(cfg.cap) === params.cap &&
+    String(await c.view(series, 'split_cap')) === params.split_cap &&
     Number(cfg.window) === params.window,
   tokens: cfg.tokens.join() === tokens.join(),
   notPaused: cfg.paused === false,
@@ -145,8 +187,9 @@ for (const [kind, id] of tokens.entries()) {
   checks[`token${kind}`] =
     (await c.view(id, 'series')) === series && Number(await c.view(id, 'kind')) === kind;
 }
-// Every contract must run exactly the code built here. `bind_tokens` only checks what a token
-// says about itself, so a wrong token binary would pass every check above (M-3).
+// Re-confirm after bind_tokens that every contract still runs the pinned code (each one was already
+// checked right after its deploy, before bind_tokens; `bind_tokens` only checks what a token says
+// about itself, so a wrong token binary would pass every other check, M-3).
 checks.seriesCode = (await c.contractInfo(series)).wasmHash === hash('spield_ustry_series');
 for (const [kind, id] of tokens.entries())
   checks[`token${kind}Code`] = (await c.contractInfo(id)).wasmHash === hash('spield_rwa_token');
@@ -155,8 +198,27 @@ else if (!p.oracle) checks.oracleCode = (await c.contractInfo(oracle)).wasmHash 
 console.log(json({ checks }));
 if (!Object.values(checks).every(Boolean)) throw new Error('On-chain verification failed');
 
+// Optional rent prepay (--prepay; USTRY-ISSUES decision 4). Off by default: mainnet gives every
+// new contract 120 days and the contracts renew only in their final 7 days, so with no prepay a
+// series is rent-free for every user until day 113 after deploy (a 60-day term, grace and about
+// 46 days of exits). Pass --prepay for a longer series or exit window: it extends every instance
+// and code entry to expiry + --exit-days (default 30) + 7 days, paying only missing days;
+// --prepay-max-xlm (default 150 on mainnet) caps the spend.
+if (!j.prepaid && flag('prepay')) {
+  await prepay({
+    network, keySpec: adminKey, contracts: [series, ...tokens], expiry: j.expiry,
+    exitDays: Number(arg('exit-days', '30')), maxFee: network === 'mainnet' ? BigInt(Math.round(Number(arg('prepay-max-xlm', '150')) * 1e7)) : null,
+  });
+  j.prepaid = true;
+  save();
+}
+
 // Hand the series to the multisig. It gains nothing until it calls accept_admin itself.
 if (handoff && cfg.admin !== handoff) {
+  // A scheduled upgrade survives accept_admin: never hand over a stack that is already armed.
+  await assertNoPendingUpgrades((id, m) => c.view(id, m), stackTargets({ series, tokens }), {
+    action: `propose ${handoff} as admin`,
+  });
   const pending = await c.view(series, 'pending_admin');
   if (pending !== handoff) {
     const r = await c.send(admin, series, 'propose_admin', [address(handoff)]);
@@ -182,6 +244,7 @@ const out = {
   grace: params.grace,
   maxAprBps: params.max_apr_bps,
   cap: params.cap,
+  splitCap: params.split_cap,
   window: params.window,
   // The multisig the admin role was proposed to (accepted separately with ustry_admin_accept.mjs).
   ...(handoff ? { adminHandoff: handoff } : {}),

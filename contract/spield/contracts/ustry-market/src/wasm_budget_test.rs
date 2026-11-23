@@ -90,7 +90,7 @@ fn wasm_every_path_fits_the_mainnet_budget_with_room() {
             asset.clone(),
             feed.clone(),
             START + 90 * DAY,
-            series::Params { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, window: 16 },
+            series::Params { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, split_cap: 10_000_000 * UNIT, window: 16 },
         ),
     );
     let tok = |kind: u32| env.register(claim::WASM, (s.clone(), kind, String::from_str(&env, "C"), String::from_str(&env, "C")));
@@ -224,7 +224,7 @@ fn wasm_every_path_fits_on_the_redstone_mainnet_fork() {
             asset.clone(),
             feed,
             now + 30 * DAY,
-            series::Params { max_age: 13 * 3_600, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, window: 16 },
+            series::Params { max_age: 13 * 3_600, grace: 7 * DAY, max_apr_bps: 2_000, cap: 10_000_000 * UNIT, split_cap: 10_000_000 * UNIT, window: 16 },
         ),
     );
     let tok = |kind: u32| env.register(claim::WASM, (s.clone(), kind, String::from_str(&env, "C"), String::from_str(&env, "C")));

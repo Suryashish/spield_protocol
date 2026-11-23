@@ -68,10 +68,24 @@ pub fn set_pending_fee_params(env: &Env, p: Option<&PendingFeeParams>) {
     }
 }
 
+/// Renew the instance (and code) on use only in its final 7 days.
+pub const RENEW_BELOW: u32 = 7 * 17_280;
+/// A last-resort renewal gives at least 30 days.
+pub const RENEW_TO: u32 = 30 * 17_280;
+
+/// Last-resort renewal on use. Only in the instance's final 7 days does a call renew it (and the
+/// code), to expiry + 30 days (`ttl::maturity_aware_bump`) but never below 30 days, within the
+/// network max. Mainnet gives every new entry 120 days, so with no prepay the market is rent-free
+/// for every user until day 113 after deploy (a 60-day term, the grace and about 46 days of exits).
+/// Before 0.4.0 the threshold was one day below the target, so the first call each day paid a day
+/// of code rent.
 pub fn bump_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(ttl::MIN_BUMP_LEDGERS, ttl::MIN_BUMP_LEDGERS * 2);
+    let target = match env.storage().instance().get::<_, u64>(&DataKey::Expiry) {
+        Some(expiry) => ttl::maturity_aware_bump(env, expiry).1.max(RENEW_TO),
+        None => RENEW_TO,
+    };
+    let hi = target.min(env.storage().max_ttl());
+    env.storage().instance().extend_ttl(RENEW_BELOW, hi);
 }
 
 macro_rules! inst_addr {

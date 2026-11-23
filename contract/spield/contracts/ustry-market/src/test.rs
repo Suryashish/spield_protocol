@@ -99,6 +99,7 @@ impl World {
                     grace: 7 * DAY,
                     max_apr_bps: 2_000,
                     cap: 10_000_000 * UNIT,
+                    split_cap: 10_000_000 * UNIT,
                     window: 16,
                 },
             ),
@@ -224,7 +225,7 @@ fn initialize_discovers_pt_yt_asset_and_expiry_from_the_series() {
     assert_eq!(w.m().asset_token(), w.asset);
     assert_eq!(w.m().expiry(), w.expiry);
     assert_eq!(w.m().series(), w.series);
-    assert_eq!(w.m().version(), soroban_sdk::String::from_str(&w.env, "spield-ustry-market-0.2.0"));
+    assert_eq!(w.m().version(), soroban_sdk::String::from_str(&w.env, "spield-ustry-market-0.4.0"));
 }
 
 #[test]
@@ -259,7 +260,7 @@ fn a_series_without_bound_tokens_is_refused() {
             w.asset.clone(),
             w.nav.clone(),
             START + 30 * DAY,
-            SeriesParams { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: UNIT, window: 16 },
+            SeriesParams { max_age: DAY, grace: 7 * DAY, max_apr_bps: 2_000, cap: UNIT, split_cap: UNIT, window: 16 },
         ),
     );
     assert_eq!(
@@ -626,11 +627,21 @@ fn series_pause_and_cap_block_yt_buys_with_a_specific_error() {
     w.m().swap_exact_pt_for_asset(&u, &pt, &0, &0);
     w.s().set_paused(&false);
 
+    // A full receipt cap does not touch YT buys: they mint through the split cap (#11).
     let s = w.s().state();
-    w.s().set_cap(&(s.receipts + s.backing + 1));
+    w.s().set_cap(&(s.receipts + 10 * UNIT));
+    let squatter = w.user(10 * UNIT);
+    w.s().deposit(&squatter, &(10 * UNIT));
+    assert!(w.s().try_deposit(&u, &1).is_err(), "the receipt cap is full");
+    let small = n / 10;
+    w.m().buy_yt_exact_out(&u, &small, &(w.m().quote_buy_yt(&small) + UNIT), &0);
+    // A full split cap does.
+    let s = w.s().state();
+    w.s().set_split_cap(&(s.backing + 1));
     assert_eq!(code(w.m().try_buy_yt_exact_out(&u, &n, &q, &0)), MarketError::SeriesCapReached as u32);
+    w.s().set_split_cap(&(10_000_000 * UNIT));
     w.s().set_cap(&(10_000_000 * UNIT));
-    w.m().buy_yt_exact_out(&u, &n, &q, &0);
+    w.m().buy_yt_exact_out(&u, &n, &(w.m().quote_buy_yt(&n) + UNIT), &0);
 }
 
 // ===========================================================================

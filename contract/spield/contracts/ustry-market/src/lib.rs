@@ -49,9 +49,17 @@ mod storage;
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod review_b_test;
+#[cfg(test)]
+mod review_c_test;
+#[cfg(test)]
+mod review_e_test;
 
 #[cfg(all(test, feature = "wasm-budget"))]
 mod wasm_budget_test;
+#[cfg(all(test, feature = "wasm-budget"))]
+mod wasm_rent_test;
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, token, Address,
@@ -311,8 +319,11 @@ impl UstryMarket {
     /// safe band.** `MINIMUM_LIQUIDITY` locks a sliver of the first deposit's ratio in the pool for
     /// ever, so a hostile first deposit at an extreme ratio would leave the market permanently
     /// untradeable (proper-test-of-ustry.md M-1; ustry-fixes-2026-11-17.md #2). The two checks are
-    /// independent: the band also protects an admin seed from a fat-fingered ratio. Every later
-    /// deposit is permissionless.
+    /// independent: the band also protects an admin seed from a fat-fingered ratio. The same goes
+    /// for reopening a pool every LP has left (only the locked `MINIMUM_LIQUIDITY` shares remain,
+    /// so the dust ratio would otherwise let anyone re-seed it). A reopen is priced at the share
+    /// price the locked shares imply, so the dust stays locked. Every deposit into a live pool is
+    /// permissionless.
     pub fn add_liquidity(
         env: Env,
         lp: Address,
@@ -329,8 +340,13 @@ impl UstryMarket {
         let as_res = storage::asset_reserve(&env);
         let total = storage::total_shares(&env);
 
+        // A pool whose every LP has exited still holds the locked `MINIMUM_LIQUIDITY` shares and the
+        // dust reserves behind them. It is empty for every purpose that matters here, so it is
+        // reopened like a fresh pool: admin signature, safe band (issue #12).
+        let reopen = total > 0 && total <= MINIMUM_LIQUIDITY;
+
         let (user_shares, total_shares_to_add, actual_pt, actual_as) =
-            if total == 0 || pt_res == 0 || as_res == 0 {
+            if total == 0 || reopen || pt_res == 0 || as_res == 0 {
                 let admin = storage::get_admin(&env);
                 if admin != lp {
                     admin.require_auth();
@@ -348,11 +364,52 @@ impl UstryMarket {
                 // Valued at the factor `initialize` cached: no oracle read, and the series factor
                 // only falls, so this is the conservative side.
                 let index = Self::index_of(&env, storage::last_factor(&env));
-                let prop = Self::pt_proportion(&env, pt_in, asset_in, index);
+                // On a reopen the dust stays in the pool, so the band is checked on the reserves
+                // the pool will actually hold.
+                let (new_pt, new_as) = if reopen {
+                    (
+                        pt_res
+                            .checked_add(pt_in)
+                            .unwrap_or_else(|| panic_with_error!(&env, Error::MathOverflow)),
+                        as_res
+                            .checked_add(asset_in)
+                            .unwrap_or_else(|| panic_with_error!(&env, Error::MathOverflow)),
+                    )
+                } else {
+                    (pt_in, asset_in)
+                };
+                let prop = Self::pt_proportion(&env, new_pt, new_as, index);
                 if !(SAFE_MIN_PROPORTION..=SAFE_MAX_PROPORTION).contains(&prop) {
                     panic_with_error!(&env, Error::ImbalancedLiquidity);
                 }
-                (s - MINIMUM_LIQUIDITY, s, pt_in, asset_in)
+                if reopen {
+                    // The locked shares already exist and keep the dust: mint at the share price
+                    // they imply (pool value per share, USTRY valued at `index`), so the reopening
+                    // LP's claim equals its deposit and the dust is not handed to anyone. The ratio
+                    // is the admin's to choose, which a proportional add would not allow. A later
+                    // full exit leaves exactly `MINIMUM_LIQUIDITY` again.
+                    let value = |pt: i128, asset: i128| -> i128 {
+                        let usd = math::mul_div_floor(&env, asset, index, SCALAR_12)
+                            .unwrap_or_else(|e| panic_with_error!(&env, e));
+                        pt.checked_add(usd)
+                            .unwrap_or_else(|| panic_with_error!(&env, Error::MathOverflow))
+                    };
+                    let v_dust = value(pt_res, as_res);
+                    let minted = if v_dust > 0 {
+                        let u = math::mul_div_floor(&env, value(pt_in, asset_in), total, v_dust)
+                            .unwrap_or_else(|e| panic_with_error!(&env, e));
+                        // As on a first deposit: too few shares would make the exit round coarsely.
+                        if u <= MINIMUM_LIQUIDITY {
+                            panic_with_error!(&env, Error::InvalidAmount);
+                        }
+                        u
+                    } else {
+                        s - total
+                    };
+                    (minted, minted, pt_in, asset_in)
+                } else {
+                    (s - MINIMUM_LIQUIDITY, s, pt_in, asset_in)
+                }
             } else {
                 let by_pt = math::mul_div_floor(&env, pt_in, total, pt_res)
                     .unwrap_or_else(|e| panic_with_error!(&env, e));
@@ -385,8 +442,12 @@ impl UstryMarket {
         storage::set_asset_reserve(&env, as_res + actual_as);
         storage::set_total_shares(&env, total + total_shares_to_add);
         storage::save_shares(&env, &lp, storage::shares_of(&env, &lp) + user_shares);
-        // Proportional adds are rate-neutral; the stored state is current enough for that.
-        Self::sync_implied_rate(&env, pt_res, as_res, Self::index_view(&env));
+        // Proportional adds are rate-neutral; the stored state is current enough for that. A reopen
+        // keeps the last rate as well: anchoring on the dust ratio would let an inherited, arbitrary
+        // ratio decide the new rate, where a first deposit opens at the configured one.
+        if !reopen {
+            Self::sync_implied_rate(&env, pt_res, as_res, Self::index_view(&env));
+        }
         storage::bump_instance(&env);
 
         events::added(&env, &lp, actual_pt, actual_as, user_shares);
@@ -1139,7 +1200,7 @@ impl UstryMarket {
     }
 
     pub fn version(env: Env) -> String {
-        String::from_str(&env, "spield-ustry-market-0.2.0")
+        String::from_str(&env, "spield-ustry-market-0.4.0")
     }
 
     // ================= internals =================
