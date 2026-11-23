@@ -400,9 +400,11 @@ async function partB() {
   writeEvidence();
   const tp = trader.publicKey();
 
-  // Two equal LPs, then the normal trade walkthrough.
+  // The admin opens the pool (market 0.2.0+: only the admin can seed an empty pool, as
+  // deploy_ustry_market.mjs does), then two equal LPs add in proportion; then the trade walkthrough.
   if (!j.done.seeded) {
-    await seed(s, m, lp1, 1000n * UNIT, 1000n * UNIT, 'B lp1');
+    await seed(s, m, admin, 1000n * UNIT, 1000n * UNIT, 'B admin opens');
+    await seed(s, m, lp1, 1000n * UNIT, 0n, 'B lp1');
     await seed(s, m, lp2, 1000n * UNIT, 0n, 'B lp2');
     j.done.seeded = true;
     save();
@@ -540,11 +542,11 @@ async function partB() {
   await publish((P0 * 1002n) / 1000n, '[B] publish a post-expiry NAV sample (the boundary)');
   const fin = await call(trader, s.series, 'finalize', [], '[B] anyone finalizes the series');
   check('[B] series finalized', (await v(s.series, 'state')).finalized === true, fin ? 'ok' : '');
-  for (const [name, kp] of [['lp1', lp1], ['lp2', lp2]]) {
+  for (const [name, kp] of [['admin', admin], ['lp1', lp1], ['lp2', lp2]]) {
     const [sh] = await v(M, 'lp_position', [address(kp.publicKey())]);
     await call(kp, M, 'remove_liquidity', [address(kp.publicKey()), i128(sh), i128(0), i128(0)], `[B] ${name} exits the rest after expiry`);
   }
-  for (const [name, kp] of [['lp1', lp1], ['lp2', lp2], ['trader', trader]]) {
+  for (const [name, kp] of [['admin', admin], ['lp1', lp1], ['lp2', lp2], ['trader', trader]]) {
     const pt = await bal(s.pt, kp.publicKey());
     if (pt > 0n) {
       const a0 = await bal(assetC, kp.publicKey());
