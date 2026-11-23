@@ -13,6 +13,7 @@ import { getActiveSeriesId } from './config';
 import type { SeriesConfig } from './series';
 import { addr, i128, readContract, simulateCall, u32, writeContract } from './soroban';
 import { ustryContracts } from './ustry';
+import { ustryErrorMessage, ustryErrorResolver } from './ustry-errors';
 
 export const SCALAR_12 = 1_000_000_000_000n;
 /** Default slippage tolerance for trades, bps — the Blend trade panel's default. */
@@ -30,6 +31,8 @@ export type UstryMarketSnapshot = {
   assetReserve: bigint;
   /** USTRY reserve valued in USD face at the stored high-water NAV. */
   assetReserveUsd: bigint;
+  /** The market admin: the only account that can open an empty pool. Null if it could not be read. */
+  admin: string | null;
   /** PT price in high-water dollars per dollar of face, SCALAR_12. 0 = no price. */
   ptPrice: bigint;
   /** Implied high-water NAV growth, SCALAR_12 fraction. Not a USD return during a drawdown. */
@@ -60,7 +63,7 @@ export async function readUstryMarket(
   const c = ustryContracts(series);
   const market = c.market;
   if (!market) return null;
-  const [identity, reserves, assetReserveUsd, ptPrice, impliedApy, ytEntryOpen, custodyOk, paused, totalShares, lp, walletAsset, lnFeeRoot, expiry] =
+  const [identity, reserves, assetReserveUsd, ptPrice, impliedApy, ytEntryOpen, custodyOk, paused, totalShares, lp, walletAsset, lnFeeRoot, expiry, admin] =
     await Promise.all([
       Promise.all([
         readContract<string>(market, 'series'),
@@ -84,6 +87,7 @@ export async function readUstryMarket(
         : Promise.resolve(0n),
       readContract<bigint>(market, 'ln_fee_root'),
       readContract<bigint>(market, 'expiry'),
+      readContract<string>(market, 'admin').catch(() => null),
     ]);
   // The market discovers its tokens from the series on chain; refuse to trade if the app's
   // configuration names a different series or token set.
@@ -92,6 +96,7 @@ export async function readUstryMarket(
     throw new Error('On-chain market identity differs from app configuration.');
   return {
     market,
+    admin,
     ptReserve: reserves[0],
     assetReserve: reserves[1],
     assetReserveUsd,
@@ -275,7 +280,7 @@ export async function writeTrade(
     market,
     ENTRY[kind],
     [addr(wallet), i128(amount), i128(limit), u32(0)],
-    marketErrorFormatter,
+    ustryErrorResolver(ustryContracts(series)),
   );
 }
 
@@ -300,7 +305,7 @@ export async function writeAddLiquidity(
     market,
     'add_liquidity',
     [addr(wallet), i128(ptIn), i128(assetIn), i128(minShares)],
-    marketErrorFormatter,
+    ustryErrorResolver(ustryContracts(series)),
   );
 }
 
@@ -317,7 +322,7 @@ export async function writeRemoveLiquidity(
     market,
     'remove_liquidity',
     [addr(wallet), i128(shares), i128(minPt), i128(minAsset)],
-    marketErrorFormatter,
+    ustryErrorResolver(ustryContracts(series)),
   );
 }
 
@@ -343,48 +348,43 @@ export function proportionalAdd(
   };
 }
 
-/** `spield-ustry-market` errors (120+) and the shared codes its entry points raise. */
-const MARKET_ERRORS: Record<number, string> = {
-  4: 'The market is paused for trading. Liquidity can still be withdrawn.',
-  80: 'The pool cannot fill this size. Try a smaller amount.',
-  81: 'The price moved past your slippage limit. Refresh the quote and try again.',
-  83: 'You do not hold that many LP shares.',
-  84: 'That deposit does not match the pool ratio. Use the suggested USTRY amount (a first deposit must keep PT between 1% and 99% of the pool’s value).',
-  101: 'This series has reached maturity, so the market no longer trades. Withdraw liquidity and redeem PT on Deposit.',
-  106: 'That amount is too small to trade.',
-  120: 'The NAV feed is unavailable, so YT cannot be bought right now. PT trades and YT sales still work.',
-  121: 'The NAV is stale, so YT cannot be bought until a fresh price arrives. PT trades and YT sales still work.',
-  122: 'NAV is below its previous high, so the series is not minting new YT. PT trades and YT sales still work.',
-  123: 'The series is paused for new exposure, so YT cannot be bought. Everything else still works.',
-  124: 'The series deposit cap is reached, so no new YT can be minted.',
-  125: 'The series holds less USTRY than it owes (likely an issuer clawback). YT trades are frozen until it is restored.',
-  126: 'The pool holds less than its recorded reserves (likely an issuer clawback). Trading is frozen; LP withdrawals are paid pro-rata from what is held.',
-  127: 'This market is not bound to a valid series.',
-  128: 'The series refused the operation. Refresh and check balances and NAV.',
-  129: 'No fee change is scheduled.',
-};
+/**
+ * The market's error text without a contract set, for callers that only have the failure and the
+ * method: trade and liquidity calls read token codes (3, 10, 11, 13) as USTRY, PT or YT failures,
+ * everything else as the market's own. Writes inside this app use `ustryErrorResolver`, which also
+ * tells the series, the market and the tokens apart by the contract that reverted.
+ */
+export const marketErrorFormatter = (raw: string, method: string): string => ustryErrorMessage(raw, method);
+
+/** Shares locked in the pool for ever on the first deposit (`MINIMUM_LIQUIDITY`). */
+export const MINIMUM_LIQUIDITY = 1_000n;
+/** The PT share of pool value a first deposit must land inside (1% to 99%). */
+export const SAFE_MIN_PROPORTION = SCALAR_12 / 100n;
+export const SAFE_MAX_PROPORTION = SCALAR_12 - SCALAR_12 / 100n;
 
 /**
- * Token failures a trader can hit inside a trade or LP call. These numbers are Stellar Asset
- * Contract codes (USTRY) or series claim-token codes (PT/YT). The market's own trade and LP entry
- * points never raise them (in the shared enum they are admin-only or unused), so for those
- * methods they can only mean this. Kept out of `MARKET_ERRORS`, where an admin call could collide.
+ * Whether the pool counts as empty, so the next deposit sets the ratio and needs the market
+ * admin's signature. A pool every LP has left still holds the locked `MINIMUM_LIQUIDITY` shares
+ * and dust reserves, so "empty" means no more than that, not literally zero.
  */
-const TOKEN_ERRORS: Record<number, string> = {
-  3: 'Your wallet does not hold that much PT or YT. Refresh your balances and try a smaller amount.',
-  10: 'Your wallet does not hold enough USTRY for this. Refresh your balances and try a smaller amount.',
-  11: 'This USTRY balance is frozen by the issuer, so it cannot move right now.',
-  13: 'This wallet has no USTRY trustline. Add the trustline, then try again.',
-};
-const TOKEN_ERROR_METHODS = new Set([...Object.values(ENTRY), 'add_liquidity', 'remove_liquidity']);
-
-export function marketErrorFormatter(raw: string, method: string): string {
-  const m = /Error\(Contract, #(\d+)\)/.exec(raw);
-  const code = m ? Number(m[1]) : NaN;
-  const known =
-    MARKET_ERRORS[code] ?? (TOKEN_ERROR_METHODS.has(method) ? TOKEN_ERRORS[code] : undefined);
-  return known ?? `${method.replaceAll('_', ' ')} was rejected. Refresh and check balances. ${raw.slice(0, 160)}`;
+export function poolIsEmpty(
+  s: Pick<UstryMarketSnapshot, 'ptReserve' | 'assetReserve' | 'totalShares'>,
+): boolean {
+  // Exactly the contract's rule (ustry-market 0.3.0 `add_liquidity`): no shares, only the locked
+  // MINIMUM_LIQUIDITY shares left, or a zero reserve. Anything else is a live pool that takes
+  // permissionless proportional deposits.
+  return s.totalShares <= MINIMUM_LIQUIDITY || s.ptReserve === 0n || s.assetReserve === 0n;
 }
+
+/** PT's share of the value of a first deposit, SCALAR_12, valuing USTRY in face at `factor`, as the
+ *  contract does. 0 when nothing is entered. */
+export function firstDepositPtShare(ptIn: bigint, assetIn: bigint, factor: bigint): bigint {
+  const usd = ustryToFace(assetIn, factor);
+  const total = ptIn + usd;
+  return total > 0n ? (ptIn * SCALAR_12) / total : 0n;
+}
+export const firstDepositInBand = (share: bigint) =>
+  share >= SAFE_MIN_PROPORTION && share <= SAFE_MAX_PROPORTION;
 
 /** SCALAR_12 fraction → percent with `digits` decimals. */
 export function pct(x: bigint, digits = 2): string {

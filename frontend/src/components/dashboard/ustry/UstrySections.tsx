@@ -44,9 +44,12 @@ import StatTile from '../sections/StatTile';
 import { cn } from '@/lib/utils';
 import { explorerContract, explorerTx } from '@/lib/config';
 import { FACTOR_SCALE, quantity, units } from '@/lib/ustry';
+import { checkRecipient } from '@/lib/ustry-transfer';
 import { CONVERSION } from '@/lib/ustry-conversion';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import UstryConversion from './UstryConversion';
+import UstryFinalize from './UstryFinalize';
+import UstrySplit from './UstrySplit';
 import UstryReceiptWrapper from './UstryReceiptWrapper';
 import { UstryLiquidity } from './UstryMarketPanels';
 import UstryMarketChart from './UstryMarketChart';
@@ -524,7 +527,16 @@ function UstryTransfer({ model: m }: Props) {
   const [token, setToken] = useState<'receipt' | 'pt' | 'yt'>('pt');
   const [recipient, setRecipient] = useState('');
   const [amount, setAmount] = useState('');
+  // The review is tied to exactly what was reviewed: change the token, address or amount and it
+  // closes, so what the user confirms is always what they read.
+  const [reviewed, setReviewed] = useState<string | null>(null);
+  const [confirmedContract, setConfirmedContract] = useState(false);
   const entered = amountOf(amount);
+  const to = recipient.trim();
+  const reviewKey = `${token}|${to}|${entered}`;
+  const reviewing = reviewed === reviewKey;
+  const check = checkRecipient(to, m.c, m.address);
+  const symbol = token === 'receipt' ? 'sUSTRY' : token.toUpperCase();
   const available = m.data
     ? token === 'receipt'
       ? m.data.holding.receipt
@@ -532,10 +544,25 @@ function UstryTransfer({ model: m }: Props) {
         ? m.data.holding.pt
         : m.data.holding.yt
     : 0n;
+  const recipientOk = check.kind === 'account' || check.kind === 'contract';
+  const needsConfirm = check.kind === 'contract';
+  const baseDisabled =
+    !m.address ||
+    !m.onCorrectNetwork ||
+    m.busy ||
+    m.loading ||
+    !!m.error ||
+    entered <= 0n ||
+    entered > available ||
+    !recipientOk ||
+    (token === 'yt' && m.unsafe);
   async function submit() {
-    if (await m.transfer(token, recipient.trim(), entered)) {
+    if (baseDisabled || !reviewing || (needsConfirm && !confirmedContract)) return;
+    if (await m.transfer(token, to, entered, needsConfirm && confirmedContract)) {
       setRecipient('');
       setAmount('');
+      setReviewed(null);
+      setConfirmedContract(false);
     }
   }
   return (
@@ -564,13 +591,21 @@ function UstryTransfer({ model: m }: Props) {
             aria-label="Token recipient"
             value={recipient}
             disabled={m.busy}
-            onChange={(e) => setRecipient(e.target.value)}
+            onChange={(e) => {
+              setRecipient(e.target.value);
+              setConfirmedContract(false);
+            }}
             placeholder="G… or C…"
           />
         </label>
+        {(check.kind === 'invalid' || check.kind === 'self' || check.kind === 'own-contract') && (
+          <p role="alert" className="text-xs leading-relaxed text-danger-text">
+            {check.message}
+          </p>
+        )}
         <AmountField
           label="Transfer amount"
-          token={token === 'receipt' ? 'sUSTRY' : token.toUpperCase()}
+          token={symbol}
           value={amount}
           onChange={setAmount}
           balance={units(available)}
@@ -578,24 +613,57 @@ function UstryTransfer({ model: m }: Props) {
           disabled={m.busy}
           invalid={entered > available}
         />
-        <Button
-          variant="outline"
-          className="w-full"
-          disabled={
-            !m.address ||
-            !m.onCorrectNetwork ||
-            m.busy ||
-            m.loading ||
-            !!m.error ||
-            entered <= 0n ||
-            entered > available ||
-            !recipient.trim() ||
-            (token === 'yt' && m.unsafe)
-          }
-          onClick={() => void submit()}
-        >
-          Review transfer
-        </Button>
+        {!reviewing ? (
+          <Button
+            variant="outline"
+            className="w-full"
+            disabled={baseDisabled}
+            onClick={() => {
+              setConfirmedContract(false);
+              setReviewed(reviewKey);
+            }}
+          >
+            Review transfer
+          </Button>
+        ) : (
+          <div className="well space-y-3 rounded-lg p-3 text-[12.5px]" data-testid="ustry-transfer-review">
+            <p className="font-medium text-foreground">Check before you send</p>
+            <Pair label="You send">
+              {units(entered)} {symbol}
+            </Pair>
+            <div className="space-y-1">
+              <span className="text-muted-foreground">To</span>
+              <p className="mono break-all text-foreground">{to}</p>
+            </div>
+            {check.kind === 'contract' && (
+              <label className="flex items-start gap-2 text-danger-text">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={confirmedContract}
+                  disabled={m.busy}
+                  onChange={(e) => setConfirmedContract(e.target.checked)}
+                />
+                <span>
+                  This is a contract address. Contracts usually cannot send tokens back, so they may
+                  be lost for good. I understand and want to send anyway.
+                </span>
+              </label>
+            )}
+            <p className="text-muted-foreground">Transfers cannot be undone.</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="outline" disabled={m.busy} onClick={() => setReviewed(null)}>
+                Back
+              </Button>
+              <Button
+                disabled={baseDisabled || (needsConfirm && !confirmedContract)}
+                onClick={() => void submit()}
+              >
+                Confirm transfer
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     </details>
   );
@@ -726,9 +794,11 @@ export function UstryDeposit({ model }: Props) {
   return (
     <div className="space-y-6">
       <UstryStats model={model} kind="deposit" />
+      <UstryFinalize model={model} />
       <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-5" data-tour="deposit-panel">
+        <div className="space-y-4 lg:col-span-5" data-tour="deposit-panel">
           <UstryReceiptWrapper model={model} product="ptyt" compact />
+          <UstrySplit model={model} />
         </div>
         <div className="lg:col-span-7">
           <UstryPositions model={model} compact />
@@ -740,8 +810,9 @@ export function UstryDeposit({ model }: Props) {
 export function UstryReceipts({ model }: Props) {
   return (
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12" data-tour="srwrap-panel">
-      <div className="lg:col-span-5">
+      <div className="space-y-4 lg:col-span-5">
         <UstryReceiptWrapper model={model} compact />
+        <UstrySplit model={model} />
       </div>
       <div className="lg:col-span-7">
         <UstryPositions model={model} receipt compact />
@@ -788,7 +859,8 @@ export function UstryYield({ model: m }: Props) {
     ],
   ] as const;
   return (
-    <div data-tour="yield-panel">
+    <div className="space-y-4" data-tour="yield-panel">
+      <UstryFinalize model={m} />
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center justify-between">
@@ -834,7 +906,7 @@ export function UstryYield({ model: m }: Props) {
                 : m.data?.cannotSettle
                   ? 'Locked: series cannot settle'
                   : m.claimable > 0n
-                  ? m.data?.synced === false
+                  ? m.data?.syncChangesPayout
                     ? `Sync NAV & claim ${units(m.claimable)} USTRY (2 signatures)`
                     : `Claim ${units(m.claimable)} USTRY`
                   : 'Nothing to claim yet'}
@@ -945,9 +1017,17 @@ export function UstrySolvency({ model: m }: Props) {
             </div>
             <div className="grid grid-cols-3 gap-3 text-sm">
               <div>
-                <div className="text-xs text-muted-foreground">Cap</div>
+                <div className="text-xs text-muted-foreground">
+                  {d?.splitCap != null ? 'Receipt cap' : 'Cap'}
+                </div>
                 <div className="tabular-nums">{d ? units(d.cap) : '—'} USTRY</div>
               </div>
+              {d?.splitCap != null && (
+                <div>
+                  <div className="text-xs text-muted-foreground">Split cap (PT/YT)</div>
+                  <div className="tabular-nums">{units(d.splitCap)} USTRY</div>
+                </div>
+              )}
               <div>
                 <div className="text-xs text-muted-foreground">Backing</div>
                 <div className="tabular-nums">{d ? units(d.custody) : '—'} USTRY</div>
@@ -958,7 +1038,9 @@ export function UstrySolvency({ model: m }: Props) {
               </div>
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground">
-              The cap is enforced on chain and gates deposits only — it can never block a withdrawal.
+              {d?.splitCap != null
+                ? 'The receipt cap limits sUSTRY deposits and the split cap limits new PT and YT. Both are enforced on chain and gate new entries only, so neither can block a withdrawal.'
+                : 'The cap is enforced on chain and gates deposits only, so it can never block a withdrawal.'}
             </p>
           </div>
           <ul className="space-y-3">
@@ -1024,14 +1106,7 @@ export function UstrySolvency({ model: m }: Props) {
             The relay records when it observed Etherfuse’s sandbox quote. That timestamp is not a
             verified underlying Treasury valuation time.
           </p>
-          {m.matured && d?.finalizable && !d.settledOnChain && (
-            <Button
-              disabled={!m.address || !m.onCorrectNetwork || m.busy || m.loading || !!m.error}
-              onClick={() => void m.finalize()}
-            >
-              Finalize series
-            </Button>
-          )}
+          <UstryFinalize model={m} />
           <details className="border-t border-border pt-4">
             <summary className="flex cursor-pointer items-center gap-2 text-[13px] font-medium">
               <Code2 size={14} />

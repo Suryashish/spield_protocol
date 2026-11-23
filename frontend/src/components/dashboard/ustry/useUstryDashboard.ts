@@ -4,11 +4,13 @@ import { useWallet } from '@/context/WalletContext';
 import { useToast } from '@/context/ToastContext';
 import { addr, i128, writeContract } from '@/lib/soroban';
 import { CONVERSION, conversionBalance, swapAsset } from '@/lib/ustry-conversion';
+import { assertRecipient } from '@/lib/ustry-transfer';
 import {
   readUstry,
   ustryContracts,
   writeUstry,
   syncIfBehind,
+  finalizeUstry,
   entitlement,
   ustryErrorFormatter,
   type UstrySnapshot,
@@ -118,6 +120,11 @@ export function useUstryDashboard() {
     return () => clearInterval(timer);
   }, []);
   const matured = clock / 1000 >= activeSeries.expiry;
+  // v2 only: matured but nobody has finalized yet. PT-only holders cannot redeem until someone
+  // does, and finalizing is permissionless, so the app offers it wherever people look for an exit.
+  const awaitingFinalization = matured && data?.version === 2 && !data.state.finalized;
+  // The earliest the series can finalize without a post-expiry NAV print: expiry + grace.
+  const graceEnd = c.version === 2 && c.grace !== undefined ? activeSeries.expiry + c.grace : null;
   const stale =
     !!data &&
     (Number(data.latest.timestamp) > clock / 1000 + 30 ||
@@ -177,11 +184,21 @@ export function useUstryDashboard() {
     if (!address) return false;
     return run(label, () => writeUstry(activeSeries, address, method, amount, minimum));
   }
-  async function transfer(token: 'receipt' | 'pt' | 'yt', recipient: string, amount: bigint) {
+  async function transfer(
+    token: 'receipt' | 'pt' | 'yt',
+    recipient: string,
+    amount: bigint,
+    /** The user's explicit yes to a contract address that is not one of this series' own. */
+    confirmedContract = false,
+  ) {
     if (!address) return false;
     return run('Transfer ' + token, async () => {
+      // Refuse the series' own contracts and unconfirmed contract addresses, even if a caller
+      // skipped the form's checks: tokens sent there are lost for good.
+      assertRecipient(recipient, c, address, confirmedContract);
       // A YT transfer settles both sides on the series' stored state. Fold any published NAV
-      // first, or the yield the sender already earned moves to the recipient.
+      // first, or the yield the sender already earned moves to the recipient. Skipped when the
+      // fold would not change the factor, so it never costs a second signature for nothing.
       if (token === 'yt') await syncIfBehind(activeSeries, address);
       return writeContract(
         address,
@@ -194,9 +211,9 @@ export function useUstryDashboard() {
   }
   async function finalize() {
     if (!address) return false;
-    return run('Finalize USTRY series', () =>
-      writeContract(address, c.series, 'finalize', [], ustryErrorFormatter(c)),
-    );
+    // Folds the feed first when the series is behind, so a grace-period finalize never drops
+    // unfolded yield (USTRY-ISSUES.md #1).
+    return run('Finalize USTRY series', () => finalizeUstry(activeSeries, address));
   }
   async function onConverted(hash: string) {
     record({ hash, label: 'USDC / USTRY conversion', time: clock });
@@ -216,6 +233,8 @@ export function useUstryDashboard() {
     busy,
     clock,
     matured,
+    awaitingFinalization,
+    graceEnd,
     stale,
     unsafe,
     frozen,

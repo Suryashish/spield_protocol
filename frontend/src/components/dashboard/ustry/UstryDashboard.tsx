@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useSEO } from '@/hooks/useSEO';
 import { APP_ORIGIN } from '@/lib/site';
-import { NETWORK } from '@/lib/config';
+import { NETWORK, NETWORK_KEY } from '@/lib/config';
 import { units } from '@/lib/ustry';
 import { NavProvider } from '@/context/NavContext';
 import { navById, NAV_ITEMS } from '../data';
@@ -84,7 +84,7 @@ function explainer(section: string, title: string): ExplainerConfig {
   const common: ExplainerConfig = {
     title: `How ${title.toLowerCase()} works with USTRY`,
     blurb: SUBTITLES[section],
-    badge: 'USTRY · Stellar Testnet',
+    badge: `USTRY · Stellar ${NETWORK_KEY === 'mainnet' ? 'Mainnet' : 'Testnet'}`,
     steps: [
       {
         icon: Coins,

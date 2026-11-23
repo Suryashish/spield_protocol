@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/context/ToastContext';
 import { addr, readContract } from '@/lib/soroban';
-import { quantity, units } from '@/lib/ustry';
+import { capRoom, quantity, tokensFor, units } from '@/lib/ustry';
 import {
   CONVERSION,
   USTRY_ISSUER,
@@ -16,6 +16,8 @@ import {
   conversionQuote,
   executeConversion,
   missingTrustlines,
+  navIsStale,
+  staleNavNote,
   swapAsset,
 } from '@/lib/ustry-conversion';
 import {
@@ -25,6 +27,7 @@ import {
   quoteTrade,
   slippageBound,
   solveYtFace,
+  poolIsEmpty,
   splitAdvice,
   ustryToFace,
   writeTrade,
@@ -104,8 +107,13 @@ type Quote = {
   key: string;
   /** buyPt: PT out. buyYt: YT face delivered. Sells: the chosen asset out. */
   out: bigint;
-  /** buyYt only: what the wallet is charged, in the pay asset. */
+  /** buyYt only: the most the wallet is charged, in the pay asset (the quote plus the slippage
+   *  allowance, capped at the budget). The market refunds whatever the trade does not use. */
   cost: bigint;
+  /** buyYt only: the quoted cost, in the pay asset. This is what the trade is expected to charge. */
+  expectedCost: bigint;
+  /** buyYt only: the quoted cost in USTRY, what the yield multiplier is measured against. */
+  expectedUstry: bigint;
   /** buyYt only: the YT face requested from the contract (it delivers `out` ≥ this). */
   face: bigint;
   /** USTRY entering the trade (buys) or leaving it (sells). */
@@ -243,7 +251,17 @@ export default function UstryTradePanel({
     if (!quoteKey || !d) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const r: Quote = { key: quoteKey, out: 0n, cost: 0n, face: 0n, ustry: 0n, notionalFace: 0n, error: '' };
+      const r: Quote = {
+        key: quoteKey,
+        out: 0n,
+        cost: 0n,
+        expectedCost: 0n,
+        expectedUstry: 0n,
+        face: 0n,
+        ustry: 0n,
+        notionalFace: 0n,
+        error: '',
+      };
       try {
         if (mode === 'buyPt') {
           r.ustry = await ustryFor(entered);
@@ -251,13 +269,17 @@ export default function UstryTradePanel({
           r.notionalFace = ustryToFace(r.ustry, factor);
         } else if (mode === 'buyYt') {
           const budget = await ustryFor(entered);
-          const { face, maxIn } = await ytSize(budget);
+          const { face, cost, maxIn } = await ytSize(budget);
           r.ustry = maxIn;
+          r.expectedUstry = cost;
           r.face = face;
           r.out = face > 0n ? await quoteBuyYtFace(d.market, face) : 0n;
           r.notionalFace = r.out;
           // Charged in the pay asset: only what the trade needs is converted.
-          r.cost = asset === 'usdc' && budget > 0n ? ceilDiv(entered * maxIn, budget) : maxIn;
+          const inPayAsset = (ustryAmount: bigint) =>
+            asset === 'usdc' && budget > 0n ? ceilDiv(entered * ustryAmount, budget) : ustryAmount;
+          r.cost = inPayAsset(maxIn);
+          r.expectedCost = inPayAsset(cost);
         } else {
           r.ustry = await quoteTrade(d.market, KIND[mode], entered);
           r.out = r.ustry > 0n ? await outOf(r.ustry) : 0n;
@@ -281,21 +303,35 @@ export default function UstryTradePanel({
   // ---------------------------------------------------------------- availability
 
   // The same gate the SR Wrapper puts on this `deposit` call (stale or falling NAV, entry closed,
-  // custody shortfall, maturity), plus the cap. Without it step 1 sells and step 2 reverts.
+  // custody shortfall, maturity), plus the receipt cap (a plain `deposit` mints receipts only).
+  // Without it step 1 sells and step 2 reverts.
   const sustryDepositBlocked =
     !buying &&
     asset === 'sustry' &&
     (m.entryBlocked ||
       matured ||
-      (!!quote && !!m.data && m.data.state.receipts + m.data.state.backing + quote.ustry > m.data.cap));
+      (!!quote && !!m.data && quote.ustry > capRoom('deposit', m.data)));
+  // A YT buy mints through `deposit_split`, so the split cap bounds it (not the receipt cap). The
+  // USTRY split is sized from the YT face at the series factor; the market may size it from a
+  // slightly newer factor, so this can only under-block, and the chain has the final word.
+  const ytCapBlocked =
+    mode === 'buyYt' &&
+    !!quote &&
+    !!m.data &&
+    tokensFor(quote.face, m.data.state.factor) > capRoom('split', m.data);
+  const emptyPool = !!d && poolIsEmpty(d);
   const blocked: string | null = !d
     ? (market.error ?? null)
     : d.paused
       ? 'The market is paused for trading.'
+      : emptyPool
+        ? 'The pool has no liquidity yet. Trading opens once liquidity is added.'
       : !d.custodyOk
         ? 'Trading is frozen: the pool holds less than its reserves (likely an issuer clawback).'
         : mode === 'buyYt' && !d.ytEntryOpen
           ? 'YT cannot be minted right now (NAV stale, below its previous high, or the series is paused or capped). PT trades and YT sales still work.'
+          : ytCapBlocked
+            ? 'This much YT would pass the series PT and YT cap. Try a smaller amount. PT trades and YT sales still work.'
           : sustryDepositBlocked
             ? 'The series is not taking sUSTRY deposits right now. Choose USTRY or USDC to receive.'
             : null;
@@ -511,8 +547,8 @@ export default function UstryTradePanel({
   const busy = working || m.busy;
   const days = d ? Math.max(0, Math.ceil((d.expiry - m.clock / 1000) / 86400)) : 0;
   const leverage =
-    mode === 'buyYt' && quote && quote.out > 0n && quote.ustry > 0n && factor > 0n
-      ? Number(quote.out) / Number(ustryToFace(quote.ustry, factor))
+    mode === 'buyYt' && quote && quote.out > 0n && quote.expectedUstry > 0n && factor > 0n
+      ? Number(quote.out) / Number(ustryToFace(quote.expectedUstry, factor))
       : 0;
   const receiveDisplay = !amountValid
     ? '—'
@@ -553,8 +589,9 @@ export default function UstryTradePanel({
         <CardDescription>
           {d ? (
             <>
-              {(Number(d.impliedApy) / 1e10).toFixed(2)}% implied APY · PT{' '}
-              {(Number(d.ptPrice) / 1e12).toFixed(4)} · {matured ? 'matured' : `${days}d to expiry`}
+              {(Number(d.impliedApy) / 1e10).toFixed(2)}% implied APY · PT price $
+              {(Number(d.ptPrice) / 1e12).toFixed(4)} per $1 face ·{' '}
+              {matured ? 'matured' : `${days}d to expiry`}
             </>
           ) : market.error ? (
             'Market unavailable'
@@ -630,9 +667,10 @@ export default function UstryTradePanel({
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden />
               <span>
-                This series has matured, so the market is closed. Your PT is not stuck — once the
-                series finalizes it redeems for its <strong>USTRY</strong>, with no slippage and no
-                liquidity required.
+                This series has matured, so the market is closed. Your PT is not stuck. Once the
+                series is finalized it redeems for its <strong>USTRY</strong>, with no slippage and no
+                liquidity needed. Redeem on Deposit finalizes the series first when that is still
+                waiting.
               </span>
             </div>
             <Button size="sm" className="w-full" onClick={() => navigate('deposit')}>
@@ -716,19 +754,25 @@ export default function UstryTradePanel({
               </p>
               <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-foreground">
                 <div className="flex items-center justify-between font-medium">
-                  <span>Actual cost to your wallet:</span>
+                  <span>Expected cost:</span>
                   <span className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {fmtTok(quote.expectedCost)} {NAME[asset]}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>Up to (with your {Number(slippageBps) / 100}% allowance):</span>
+                  <span className="tabular-nums">
                     {fmtTok(quote.cost)} {NAME[asset]}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
-                  Includes your {Number(slippageBps) / 100}% slippage allowance;{' '}
+                  You are charged the expected cost; the unused part is refunded.{' '}
                   {asset === 'sustry'
-                    ? 'any part the trade does not use is deposited back as sUSTRY in one more signature.'
+                    ? 'It is deposited back as sUSTRY in one more signature.'
                     : asset === 'usdc'
-                      ? 'any part the trade does not use is swapped back to USDC in one more signature.'
-                      : 'any part the trade does not use comes back as USTRY in the same transaction.'}
-                  {quote.cost * 100n < entered * 90n &&
+                      ? 'It is swapped back to USDC in one more signature.'
+                      : 'It comes back as USTRY in the same transaction.'}
+                  {quote.expectedCost * 100n < entered * 90n &&
                     ` The pool can currently fill only this much of your ${fmtTok(entered)} ${NAME[asset]} budget; the rest stays in your wallet.`}
                 </p>
               </div>
@@ -744,7 +788,13 @@ export default function UstryTradePanel({
 
           {quote?.error && amountValid && <p className="mt-2 text-xs text-ember-text">{quote.error}</p>}
 
-          {noFill && (
+          {!buying && asset === 'usdc' && amountValid && !!nav && navIsStale(nav, m.c.maxAge, m.clock / 1000) && (
+            <p data-testid="ustry-stale-nav-note" className="mt-2 text-xs leading-relaxed text-muted-foreground">
+              {staleNavNote(Math.max(0, Math.floor(m.clock / 1000 - Number(nav.timestamp))))}
+            </p>
+          )}
+
+          {noFill && !emptyPool && (
             <p className="mt-2 text-xs text-muted-foreground">
               The pool cannot fill that size right now. Try a smaller amount — this is a liquidity
               limit, not a problem with your position.
@@ -848,7 +898,7 @@ export default function UstryTradePanel({
               {busy && step
                 ? `Signature ${step}…`
                 : mode === 'buyYt' && quote && quote.out > 0n
-                  ? `Buy ${fmtTok(quote.out)} YT for ${fmtTok(quote.cost)} ${NAME[asset]}`
+                  ? `Buy ${fmtTok(quote.out)} YT for ${fmtTok(quote.expectedCost)} ${NAME[asset]}`
                   : `${buying ? 'Buy' : 'Sell'} ${leg.toUpperCase()}`}
             </Button>
           )}

@@ -15,6 +15,7 @@ import {
   conversionQuote,
   executeConversion,
   SLIPPAGE_LABEL,
+  staleNavNote,
   swapAsset,
   USTRY_ISSUER,
   type ConversionQuote,
@@ -217,6 +218,11 @@ export default function UstryConversion({
             </span>
           </div>
         </div>
+        {quote?.navStaleSecs !== undefined && (
+          <p data-testid="ustry-stale-nav-note" className="text-[12px] leading-relaxed text-muted-foreground">
+            {staleNavNote(quote.navStaleSecs)}
+          </p>
+        )}
         {error && (
           <p
             role="alert"

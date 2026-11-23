@@ -2,6 +2,7 @@ import { Address, Networks, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { getActiveSeriesId, NETWORK, NETWORK_KEY } from './config';
 import type { SeriesConfig, UstryContractSet } from './series';
 import { addr, i128, readContract, writeContract } from './soroban';
+import { ustryErrorResolver } from './ustry-errors';
 const u32 = (n: number) => nativeToScVal(n, { type: 'u32' });
 
 export const FACTOR_SCALE = 1_000_000_000_000_000_000n;
@@ -41,10 +42,19 @@ export type UstrySnapshot = {
    *  When false, `state` (a simulated fold) is ahead of what a claim would pay on chain, so the
    *  claim flow submits a permissionless `sync` first. Always true for Series 1. */
   synced: boolean;
+  /** v2: a `sync()` would change what a claim or YT transfer pays, because the folded factor
+   *  differs from the stored one. False when only the last observation moved (nothing to gain
+   *  from a second signature). Always false for Series 1. */
+  syncChangesPayout: boolean;
   /** Whether exits (combine, claim, YT transfer) need a fresh NAV. True only for Series 1. */
   exitsNeedNav: boolean;
-  /** Deposit ceiling on receipts + backing, token units. */
+  /** v2 0.4.0+: the receipt cap, a ceiling on unsplit receipts. Older series and Series 1: one
+   *  ceiling on receipts + backing for every entry (see `splitCap`). Token units. */
   cap: bigint;
+  /** v2 0.4.0+: the split cap, a ceiling on backing (the USTRY behind PT and YT) that gates
+   *  `split`, `deposit_split` and market YT buys. `null` means an older single-cap series, where
+   *  `cap` bounds receipts + backing for every entry. Token units. */
+  splitCap: bigint | null;
   /** Series 1 only: maturity can never settle, so PT/YT exits, claims and YT transfers will
    *  fail for good. Unsplit receipts are unaffected. Always false for v2. */
   cannotSettle: boolean;
@@ -66,6 +76,39 @@ const sep40Asset = (contract: string) =>
 export function capUnits(c: UstryContractSet): bigint {
   if (c.version === 2) return BigInt(c.cap ?? '0');
   return BigInt(c.capUstry ?? 0) * 10_000_000n;
+}
+/** The two kinds of entry the series caps differently. `deposit` mints receipts; `split` mints
+ *  PT and YT (`split`, `deposit_split`, and market YT buys, which mint through `deposit_split`). */
+export type CapKind = 'deposit' | 'split';
+/** How much USTRY more `kind` can take in right now, never below zero. Series with a split cap
+ *  check receipts against `cap` and backing against `splitCap`. Older series have one cap over
+ *  receipts + backing, which every entry shares. The contract rejects an amount above this with
+ *  error #15 (`Cap`). */
+export function capRoom(
+  kind: CapKind,
+  data: Pick<UstrySnapshot, 'state' | 'cap' | 'splitCap'>,
+): bigint {
+  const { receipts, backing } = data.state;
+  const room =
+    data.splitCap === null
+      ? data.cap - receipts - backing
+      : kind === 'deposit'
+        ? data.cap - receipts
+        : data.splitCap - backing;
+  return room > 0n ? room : 0n;
+}
+/** A missing-function simulation error: the series was built before `split_cap` existed. */
+const isMissingView = (e: unknown) =>
+  /WasmVm, MissingValue|invoking unknown export|non-existent contract function/i.test(e instanceof Error ? e.message : String(e));
+/** The series' split cap, or `null` for an older series without the view. Any other failure
+ *  (RPC down, bad response) throws, so it is never mistaken for an older series. */
+async function readSplitCap(c: UstryContractSet): Promise<bigint | null> {
+  try {
+    return BigInt(await readContract<bigint>(c.series, 'split_cap'));
+  } catch (e) {
+    if (isMissingView(e)) return null;
+    throw e;
+  }
 }
 export function quantity(value: string): bigint {
   if (!/^\d+(\.\d{1,7})?$/.test(value))
@@ -122,9 +165,10 @@ async function readUstryV2(
   c: UstryContractSet,
   address: string | null,
 ): Promise<UstrySnapshot> {
-  const [cfg, status, records, custody, holding] = await Promise.all([
+  const [cfg, status, stored, records, custody, holding, splitCap] = await Promise.all([
     readContract<ChainConfig>(c.series, 'config'),
     readContract<V2Status>(c.series, 'status'),
+    readContract<UstryState>(c.series, 'state'),
     readContract<Observation[] | null>(c.oracle, 'prices', [sep40Asset(c.asset), u32(64)]).catch(
       () => null,
     ),
@@ -132,6 +176,7 @@ async function readUstryV2(
     address
       ? readContract<Holding>(c.series, 'balance', [addr(address)])
       : Promise.resolve(EMPTY_HOLDING),
+    readSplitCap(c),
   ]);
   assertIdentity(cfg, c, series);
   const history = [...(records ?? [])].sort((a, b) => Number(a.timestamp - b.timestamp));
@@ -151,8 +196,10 @@ async function readUstryV2(
     fresh: status.fresh,
     finalizable: status.finalizable,
     synced: status.synced || status.state.finalized,
+    syncChangesPayout: !status.state.finalized && status.state.factor !== stored.factor,
     exitsNeedNav: false,
     cap: BigInt(cfg.cap ?? capUnits(c)),
+    splitCap,
     // v2 finalizes after the grace period without the feed, so it can always settle.
     cannotSettle: false,
   };
@@ -219,8 +266,10 @@ export async function readUstry(
     fresh,
     finalizable: state.finalized && !stored.finalized,
     synced: true,
+    syncChangesPayout: false,
     exitsNeedNav: true,
     cap: capUnits(c),
+    splitCap: null,
     cannotSettle,
   };
 }
@@ -243,30 +292,104 @@ export async function writeUstry(
   )
     throw new Error('Unsupported USTRY action.');
   // `claim_yield` pays from the series' *stored* state, which only moves when someone calls
-  // `sync()` (or trades). Mainnet has no relay doing that, so fold the feed first; otherwise the
-  // claim pays less than the app shows (proper-test-of-ustry.md MN-M1).
+  // `sync()` (or trades). Mainnet has no relay doing that, so fold the feed first, but only when
+  // that changes the payout (proper-test-of-ustry.md MN-M1). A fold that only moves the last
+  // observation would cost a second signature for nothing.
   if (method === 'claim_yield') await syncIfBehind(series, wallet);
   return writeContract(wallet, c.series, method, args, ustryErrorFormatter(c));
 }
 
 /**
  * v2 only: if the series' stored state lags the NAV feed, submit the permissionless `sync()`
- * (one extra wallet signature). Needed before anything that settles YT on the stored state —
- * a claim pays more afterwards, and a YT transfer would otherwise hand the unfolded yield to the
- * recipient. Returns the sync transaction hash, or null when nothing was needed.
+ * (one extra wallet signature). Returns the sync transaction hash, or null when nothing was needed.
+ *
+ * - `'payout'` (default, before a claim or a YT transfer): only when the folded factor differs
+ *   from the stored one, because that is what changes what a claim pays, and a YT transfer would
+ *   otherwise hand the unfolded yield to the recipient. `synced` is also false when only the last
+ *   observation moved; that needs no signature.
+ * - `'finalize'`: when the series is behind and finalize will take the grace path (from an hour
+ *   before `expiry + grace`). On that path `finalize()` never reads the feed, so any print nobody
+ *   folded would be dropped for good, and that print is the YT holders' yield. Before it,
+ *   `finalize()` folds the feed itself, so a sync would only cost the user a signature.
  */
-export async function syncIfBehind(series: SeriesConfig, wallet: string): Promise<string | null> {
+export async function syncIfBehind(
+  series: SeriesConfig,
+  wallet: string,
+  reason: 'payout' | 'finalize' = 'payout',
+): Promise<string | null> {
   const c = ustryContracts(series);
   if (c.version !== 2) return null;
-  const status = await readContract<V2Status>(c.series, 'status');
-  if (status.synced || status.state.finalized) return null;
+  const [status, stored] = await Promise.all([
+    readContract<V2Status>(c.series, 'status'),
+    readContract<UstryState>(c.series, 'state'),
+  ]);
+  if (status.synced || status.state.finalized || stored.finalized) return null;
+  // A fold that leaves the factor unchanged (only the last observation moved) changes no payout,
+  // before a claim or a transfer and before a grace-path finalize alike: no signature for it.
+  if (status.state.factor === stored.factor) return null;
+  if (reason === 'finalize' && !onGracePath(series.expiry, c.grace)) return null;
   const { hash } = await writeContract(wallet, c.series, 'sync', [], ustryErrorFormatter(c));
   return hash;
 }
+
+/**
+ * Finalize a matured v2 series. On the grace path, folds the feed first when the series is behind
+ * (one extra signature), so a finalize after the grace period never drops unfolded yield. Returns the
+ * `finalize` transaction hash.
+ */
+export async function finalizeUstry(series: SeriesConfig, wallet: string): Promise<{ hash: string }> {
+  const c = ustryContracts(series);
+  if (getActiveSeriesId() !== series.id) throw new Error('Series changed. Review your selection.');
+  await syncIfBehind(series, wallet, 'finalize');
+  return writeContract(wallet, c.series, 'finalize', [], ustryErrorFormatter(c));
+}
+
+/** A moment in UTC, to the minute, for dates a user must act on. */
+export const dateTimeUtc = (secs: number) =>
+  new Date(secs * 1000).toLocaleString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }) + ' UTC';
+/** Why finalizing is not possible yet, with the date it becomes possible (`expiry + grace`). */
+export function finalizeBlockedReason(graceEnd: number | null): string {
+  return graceEnd !== null
+    ? `Finalization is not possible yet. It needs a NAV price dated after expiry, or the grace period to end on ${dateTimeUtc(graceEnd)}.`
+    : 'Finalization is not possible yet. It needs a NAV price dated after expiry.';
+}
+/** Sync before a grace-path finalize from this long before the boundary, so a transaction built
+ *  just before `expiry + grace` and landing after it is still safe. */
+const GRACE_SYNC_MARGIN_SECS = 3_600;
+/** Whether `finalize()` now (or within the margin) takes the grace path, which reads no feed. */
+export function onGracePath(expiry: number, grace: number | undefined, now = Math.floor(Date.now() / 1000)): boolean {
+  // Unknown grace: assume the grace path, the safe side (one extra signature at worst).
+  return grace === undefined || now >= expiry + grace - GRACE_SYNC_MARGIN_SECS;
+}
+/**
+ * Wallet signatures finalizing now takes: one for `finalize`, plus one for the `sync` the series
+ * needs first when folding would change the factor and finalize takes the grace path. A snapshot is a read, so this
+ * is the count at read time.
+ */
+export const finalizeSignatures = (
+  d: Pick<UstrySnapshot, 'syncChangesPayout'>,
+  graceEnd: number | null,
+  now = Math.floor(Date.now() / 1000),
+) => (d.syncChangesPayout && (graceEnd === null || now >= graceEnd - GRACE_SYNC_MARGIN_SECS) ? 2 : 1);
+
 /** USD face a split of `tokens` USTRY mints at `factor`, rounded down as the contract does. */
 export function faceFor(tokens: bigint, factor: bigint): bigint {
   return factor > 0n ? (tokens * FACTOR_SCALE) / factor : 0n;
 }
+/** Direct USTRY deposit or split minimum face, in basis points of the face read now. The factor
+ *  only falls (the high-water mark only rises), so the face a deposit or split mints can only grow
+ *  after this read; the 0.05% covers rounding. */
+export const MIN_FACE_BPS = 9995n;
+/** The `min_face` bound for `deposit_split` and `split` of `tokens` USTRY at `factor`. */
+export const minFaceFor = (tokens: bigint, factor: bigint): bigint =>
+  (faceFor(tokens, factor) * MIN_FACE_BPS) / 10_000n;
 /** USTRY a redemption of `face` pays at `factor`, rounded down as the contract does. */
 export function tokensFor(face: bigint, factor: bigint): bigint {
   return (face * factor) / FACTOR_SCALE;
@@ -277,15 +400,18 @@ export function entitlement(h: Holding, state: UstryState): bigint {
   );
 }
 
-// RWA engine error codes overlap with both Blend and SAC error codes. Preserve
-// the original code without incorrectly instructing users to add a Blend PT line.
-/** `Insolvent` differs by contract: Series 1 (`rwa`) is #15, v2 (`ustry-series`) is #12, and
- *  each code means something else in the other contract (v1 #12 Drawdown, v2 #15 Cap). */
-const INSOLVENT_CODE = { 1: 15, 2: 12 } as const;
+/** `Insolvent` in Series 1 (`rwa`) is #15, where v2 uses #12; each code means something else in
+ *  the other contract (v1 #12 Drawdown, v2 #15 Cap). Series 1 keeps its short table. */
+const V1_INSOLVENT = 'Error(Contract, #15)';
+/**
+ * The formatter for every USTRY write. v2 series get the full table, told apart by which contract
+ * reverted (series, market, USTRY token or claim token; see `ustry-errors.ts`). Series 1 only
+ * ever had one translated error.
+ */
 export function ustryErrorFormatter(c: UstryContractSet) {
-  const insolvent = `Error(Contract, #${INSOLVENT_CODE[c.version === 2 ? 2 : 1]})`;
+  if (c.version === 2) return ustryErrorResolver(c);
   return (raw: string, method: string): string =>
-    raw.includes(insolvent)
+    raw.includes(V1_INSOLVENT)
       ? `USTRY ${method.replaceAll('_', ' ')} is frozen: the series holds less USTRY than it owes (likely an issuer clawback). Payouts reopen once the shortfall is restored.`
       : `USTRY ${method.replaceAll('_', ' ')} was rejected. Refresh the series and check balances, NAV, minimum output and the USTRY trustline. ${raw.slice(0, 160)}`;
 }

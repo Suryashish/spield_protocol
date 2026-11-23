@@ -130,6 +130,35 @@ try {
         assert.ok(failure instanceof app.NavUnavailableError);
       }
       await app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000000000n, obs(108000000n, 46700));
+      // Exits (USTRY to USDC) go ahead on a stale NAV, bounded by the last known value, because
+      // the contracts' exits never read the oracle. Entries stay blocked (checked above).
+      const staleNav = obs(108000000n, 46801);
+      route = { destination_amount: '1076.0000000', path: [] };
+      const staleExit = await app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, staleNav);
+      assert.equal(staleExit.output, 10760000000n);
+      assert.ok(staleExit.navStaleSecs >= 46801, 'a stale exit says how old the NAV is');
+      assert.equal((await app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, nav)).navStaleSecs, undefined);
+      assert.ok(app.navIsStale(staleNav, 46800) && !app.navIsStale(nav, 46800) && !app.navIsStale(null, 46800));
+      assert.ok(!app.navIsStale(obs(108000000n, -120), 46800), 'a future-dated NAV is not merely stale');
+      // Selling above a stale NAV is the benign side (NAV only rises); a fresh NAV still refuses it.
+      route = { destination_amount: '1090.0000000', path: [] };
+      await app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, staleNav);
+      await assert.rejects(app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, nav), /broken/);
+      // Selling well below even the stale NAV is still refused.
+      route = { destination_amount: '1070.0000000', path: [] };
+      await assert.rejects(app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, staleNav), /pays/);
+      // A missing or future-dated NAV still blocks exits: there is no last known value.
+      await assert.rejects(app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000000000n, null), /NAV is unavailable/);
+      // The cap message names the cap.
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, usdcM, ustryM, 10000010000n, nav),
+        /capped at 1,000 USDC per transaction/,
+      );
+      await assert.rejects(
+        app.conversionQuote(wallet, mainnetSeries.id, ustryM, usdcM, 10000010000n, nav),
+        /capped at 1,000 USTRY per transaction/,
+      );
+      route = { destination_amount: '925.0000000', path: [] };
       // 1000 USDC -> 920 USTRY = $1.0870/USTRY, +65 bps: refused on mainnet (testnet allows 200).
       route = { destination_amount: '920.0000000', path: [] };
       await assert.rejects(

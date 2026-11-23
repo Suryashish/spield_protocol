@@ -14,6 +14,7 @@
     "build:testnet": "tsc -b && vite build --mode testnet",
     "test:ustry": "node scripts/test-ustry.mjs",
     "test:ustry:market": "node scripts/test-ustry-market.mjs",
+    "test:ustry:ui": "node scripts/test-ustry-ui.mjs",
     "test:ustry:market:live": "node scripts/test-ustry-market-ui-live.mjs",
     "test:ustry:mainnet": "node scripts/test-ustry-mainnet-readonly.mjs",
     "test:ustry:browser": "node scripts/test-ustry-browser.mjs",

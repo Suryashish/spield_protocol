@@ -109,7 +109,13 @@ export type ConversionQuote = {
   seriesId: string;
   revision: number;
   wallet: string;
+  /** Set when the quote was bounded by a NAV older than the series' freshness limit (exits only):
+   *  how old that NAV is, in seconds. Undefined when the NAV was fresh. */
+  navStaleSecs?: number;
 };
+/** The most one DEX conversion takes, in whole units of the asset being sold. */
+export const MAX_CONVERSION_UNITS = 1_000;
+const MAX_CONVERSION = BigInt(MAX_CONVERSION_UNITS) * 10_000_000n;
 /** Refuses to run when the build's passphrase is not the one this profile was written for, so a
  *  misconfigured `VITE_NETWORK_PASSPHRASE` can never sign a testnet asset on mainnet or back. */
 function networkGuard() {
@@ -158,6 +164,9 @@ export function assertNavBound(
   output: bigint,
   nav: bigint,
   usdcIssuer?: string,
+  /** A stale NAV only ever lags the true one (NAV rises), so a sale above it is the benign side
+   *  and is not refused as a broken market. */
+  staleNav = false,
 ) {
   if (nav <= 0n) throw new Error('USTRY NAV is unavailable, so this quote cannot be checked.');
   const buying = source.code === 'USDC';
@@ -166,6 +175,7 @@ export function assertNavBound(
   const above = implied * 10_000n > nav * (10_000n + MAX_NAV_DEVIATION_BPS);
   const below = implied * 10_000n < nav * (10_000n - MAX_NAV_DEVIATION_BPS);
   if (!above && !below) return;
+  if (staleNav && !buying && above) return;
   const pct = Number(((above ? implied - nav : nav - implied) * 10_000n) / nav) / 100;
   const price = `$${(Number(implied) / 1e8).toFixed(4)} per USTRY, ${pct.toFixed(2)}% ${above ? 'above' : 'below'} the $${(Number(nav) / 1e8).toFixed(4)} NAV`;
   // Harmful side: buying above NAV, selling below it.
@@ -203,6 +213,18 @@ export function assertNavFresh(nav: Observation | null, maxAge: number, nowSecs 
     );
 }
 
+/** True when the NAV is positive and not future-dated, but older than `maxAge` seconds. This is
+ *  the one failure a USTRY to USDC exit may proceed through: the series' own exits never read the
+ *  oracle, NAV only rises, and the last known value is a conservative bound for a sale. */
+export function navIsStale(nav: Observation | null, maxAge: number, nowSecs = Date.now() / 1000): boolean {
+  if (!nav || nav.price <= 0n) return false;
+  const at = Number(nav.timestamp);
+  return at <= nowSecs + NAV_FUTURE_SKEW_SECS && nowSecs - at > maxAge;
+}
+/** One line for the screens that show a stale-NAV exit quote. */
+export const staleNavNote = (secs: number) =>
+  `The NAV feed is ${(secs / 3600).toFixed(1)}h old. Selling USTRY still works: the price is checked against the last known NAV, which only rises, so the check is conservative.`;
+
 /** Smallest output that still prices USTRY within the NAV bound, rounded up. Used as a floor
  *  for the on-chain minimum, so a fill can never land outside the bound even after slippage. */
 export function navFloor(source: Asset, amount: bigint, nav: bigint): bigint {
@@ -222,17 +244,23 @@ export async function conversionQuote(
 ): Promise<ConversionQuote> {
   networkGuard();
   seriesAssetGuard(seriesId);
-  assertNavFresh(navObservation, getSeriesById(seriesId)!.ustry!.maxAge);
+  const maxAge = getSeriesById(seriesId)!.ustry!.maxAge;
+  // Entries need a fresh NAV. A sale of USTRY (an exit) goes ahead on a stale one, bounded by the
+  // last known value, because the contracts' exits never read the oracle.
+  const staleExit = source.code === 'USTRY' && navIsStale(navObservation, maxAge);
+  if (!staleExit) assertNavFresh(navObservation, maxAge);
+  const navStaleSecs = staleExit
+    ? Math.max(0, Math.floor(Date.now() / 1000 - Number(navObservation!.timestamp)))
+    : undefined;
   const nav = navObservation!.price;
   const revision = getActiveSeriesRevision();
-  if (
-    !allowed(source) ||
-    !allowed(destination) ||
-    source.equals(destination) ||
-    amount <= 0n ||
-    amount > 10_000_000_000n
-  )
-    throw new Error('Select a supported asset pair and amount up to 1,000 units.');
+  if (!allowed(source) || !allowed(destination) || source.equals(destination))
+    throw new Error('Select a supported asset pair.');
+  if (amount <= 0n) throw new Error('Enter an amount greater than zero.');
+  if (amount > MAX_CONVERSION)
+    throw new Error(
+      `A DEX conversion is capped at ${MAX_CONVERSION_UNITS.toLocaleString('en-US')} ${source.code} per transaction. Enter ${MAX_CONVERSION_UNITS.toLocaleString('en-US')} or less, or convert in several steps.`,
+    );
   const response = await horizon.strictSendPaths(source, units(amount), [destination]).call();
   const routes = response.records.filter(
     (r) =>
@@ -251,7 +279,14 @@ export async function conversionQuote(
       `No executable ${NETWORK_KEY === 'testnet' ? 'sandbox ' : ''}liquidity for this pair and amount. Try a smaller amount or retry later.`,
     );
   const output = quantity(best.destination_amount);
-  assertNavBound(source, amount, output, nav, (source.code === 'USDC' ? source : destination).issuer);
+  assertNavBound(
+    source,
+    amount,
+    output,
+    nav,
+    (source.code === 'USDC' ? source : destination).issuer,
+    staleExit,
+  );
   // The minimum is the tighter of the slippage limit and the NAV bound, so the worst fill the
   // chain can accept is at most MAX_NAV_DEVIATION_BPS from NAV, not that plus the slippage.
   // At the exact edge of the bound, rounding can put the floor one unit above the quote; the
@@ -273,6 +308,7 @@ export async function conversionQuote(
     seriesId,
     revision,
     wallet,
+    navStaleSecs,
   };
 }
 function checkQuote(q: ConversionQuote, wallet: string) {

@@ -15,11 +15,21 @@ import {
   executeConversion,
   missingTrustlines,
   SLIPPAGE_LABEL,
+  staleNavNote,
   swapAsset,
   USTRY_ISSUER,
   type ConversionQuote,
 } from '@/lib/ustry-conversion';
-import { faceFor, quantity, tokensFor, units } from '@/lib/ustry';
+import {
+  capRoom,
+  faceFor,
+  finalizeBlockedReason,
+  finalizeSignatures,
+  minFaceFor,
+  quantity,
+  tokensFor,
+  units,
+} from '@/lib/ustry';
 import { fundRoute, swapRoute, type FundAsset } from '@/lib/ustry-route';
 import AmountField from '../sections/AmountField';
 import AssetPicker, { type PickerOption } from './AssetPicker';
@@ -48,9 +58,6 @@ function savedAsset(): FundAsset {
 /** Exit minimum, 0.5% under the expected payout. v2 pays from the stored factor, which is never
  *  below the folded one shown here, so this only absorbs rounding and a late fold. */
 const EXIT_MIN_BPS = 9950n;
-/** Direct USTRY deposit minimum face. The factor only falls (the high-water mark only rises), so
- *  the face a deposit mints can only grow after this read; the 0.05% covers rounding. */
-const DIRECT_FACE_BPS = 9995n;
 /** SR Wrapper: what Wrap can deliver, and what Unwrap can spend. */
 const WRAP_TO: PickerOption<'sustry' | 'ustry'>[] = [
   { id: 'sustry', name: 'sUSTRY', note: 'Receipt, one per USTRY' },
@@ -155,7 +162,7 @@ export default function UstryReceiptWrapper({
         ? quoteReady
           ? (faceFor(quote.minimum, factor) * 9950n) / 10000n
           : 0n
-        : (faceFor(entered, factor) * DIRECT_FACE_BPS) / 10000n;
+        : minFaceFor(entered, factor);
   const position =
     product === 'receipt'
       ? (m.data?.holding.receipt ?? null)
@@ -173,8 +180,15 @@ export default function UstryReceiptWrapper({
     !swapOnly &&
     !!m.data &&
     depositTokens > 0n &&
-    m.data.state.receipts + m.data.state.backing + depositTokens > m.data.cap;
+    depositTokens > capRoom(product === 'ptyt' ? 'split' : 'deposit', m.data);
   const faceTooSmall = product === 'ptyt' && entering && depositTokens > 0n && minimumFace <= 0n;
+  // Matured but not finalized: the contract still burns YT with PT until the series is final. A
+  // holder with at least as much YT as the PT being redeemed can redeem the pair right away, as
+  // before maturity. Otherwise the one action here syncs if needed, finalizes, then redeems.
+  const ytCoversExit = !!m.data && entered > 0n && m.data.holding.yt >= entered;
+  const awaitFinal = product === 'ptyt' && !entering && m.awaitingFinalization && !ytCoversExit;
+  const canFinalize = !!m.data?.finalizable;
+  const exitSignatures = awaitFinal && m.data ? finalizeSignatures(m.data, m.graceEnd) + 1 + (viaUsdc ? 1 : 0) : 0;
   const positionLabel = product === 'ptyt' ? (m.matured ? 'PT' : 'PT + YT') : 'sUSTRY';
   const assetLabel = viaUsdc ? 'USDC' : 'USTRY';
 
@@ -408,6 +422,7 @@ export default function UstryReceiptWrapper({
       overBalance ||
       capExceeded ||
       faceTooSmall ||
+      (awaitFinal && !canFinalize) ||
       (product === 'ptyt' && factor <= 0n)
     )
       return;
@@ -437,6 +452,7 @@ export default function UstryReceiptWrapper({
       } else if (entering) {
         if (m.entryBlocked) throw new Error('USTRY deposits are currently unavailable.');
         const snapshot = m.data;
+        const capKind = product === 'ptyt' ? 'split' : 'deposit';
         let tokens = entered;
         if (viaUsdc) {
           if (!quote) return;
@@ -454,10 +470,7 @@ export default function UstryReceiptWrapper({
             throw new Error(
               'The new USTRY estimate is below your reviewed minimum. Review the new quote before swapping.',
             );
-          if (
-            !snapshot ||
-            snapshot.state.receipts + snapshot.state.backing + fresh.output > snapshot.cap
-          )
+          if (!snapshot || fresh.output > capRoom(capKind, snapshot))
             throw new Error('The latest quote exceeds this series’ USTRY deposit cap.');
           begin(0);
           await convert({
@@ -469,10 +482,7 @@ export default function UstryReceiptWrapper({
             throw new Error(
               'The swap succeeded, but the USTRY is not visible yet. It is in your wallet: refresh, then pay with USTRY to finish without swapping again.',
             );
-        } else if (
-          !snapshot ||
-          snapshot.state.receipts + snapshot.state.backing + entered > snapshot.cap
-        ) {
+        } else if (!snapshot || entered > capRoom(capKind, snapshot)) {
           throw new Error('This amount exceeds this series’ USTRY deposit cap.');
         }
         begin(viaUsdc ? 1 : 0);
@@ -495,6 +505,13 @@ export default function UstryReceiptWrapper({
       } else {
         const before = await conversionBalance(address, ustry);
         begin(0);
+        if (awaitFinal) {
+          // Reads the latest NAV in first when the series is behind, then finalizes. Both happen
+          // inside `finalize`, so a finalize after the grace period never drops unfolded yield.
+          setPhase('Finalize series');
+          if (!(await m.finalize()))
+            throw new Error('The series was not finalized, so nothing was redeemed. Your PT is still in your wallet.');
+        }
         setPhase(
           product === 'ptyt' ? (m.matured ? 'Redeem PT' : 'Combine PT + YT') : 'Withdraw sUSTRY',
         );
@@ -586,11 +603,15 @@ export default function UstryReceiptWrapper({
               ? m.data?.cannotSettle
                 ? 'Locked: series cannot settle'
                 : 'Waiting for valid NAV'
-              : entered <= 0n
+              : awaitFinal && !canFinalize
+                ? 'Awaiting finalization'
+                : entered <= 0n
                 ? 'Enter an amount'
                 : viaUsdc && !quoteReady
                   ? 'Waiting for live quote'
-                  : swapOnly
+                  : awaitFinal
+                    ? `Finalize and redeem (${exitSignatures} signatures)`
+                    : swapOnly
                     ? entering
                       ? 'Buy USTRY with USDC'
                       : 'Sell USTRY for USDC'
@@ -979,6 +1000,31 @@ export default function UstryReceiptWrapper({
             </Button>
           </div>
         )}
+        {awaitFinal && (
+          <div
+            role="status"
+            data-testid="ustry-exit-awaiting-finalization"
+            className="well space-y-1 rounded-lg border border-ember/25 p-3 text-[12.5px] leading-relaxed"
+          >
+            <p className="font-medium text-foreground">Awaiting finalization</p>
+            <p className="text-muted-foreground">
+              PT redeems once the series is finalized. One action does it all
+              {m.data && finalizeSignatures(m.data, m.graceEnd) > 1 ? ': read the latest NAV, finalize the series, then redeem' : ': finalize the series, then redeem'}
+              . That is {exitSignatures} wallet signature{exitSignatures === 1 ? '' : 's'}
+              {viaUsdc ? ', including the USDC swap' : ''}.
+            </p>
+            {!canFinalize && <p className="text-ember-text">{finalizeBlockedReason(m.graceEnd)}</p>}
+          </div>
+        )}
+        {viaUsdc && !entering && quoteReady && quote?.navStaleSecs !== undefined && (
+          <p
+            role="status"
+            data-testid="ustry-stale-nav-note"
+            className="text-xs leading-relaxed text-muted-foreground"
+          >
+            {staleNavNote(quote.navStaleSecs)}
+          </p>
+        )}
         {capExceeded && (
           <p className="text-xs text-danger-text">
             This amount exceeds the series&apos; USTRY deposit cap.
@@ -1038,6 +1084,7 @@ export default function UstryReceiptWrapper({
               (m.frozen && !swapOnly) ||
               (entering && !swapOnly && m.entryBlocked) ||
               exitBlocked ||
+              (awaitFinal && !canFinalize) ||
               (product === 'ptyt' && factor <= 0n)
             }
             onClick={() => void submit()}

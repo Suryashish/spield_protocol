@@ -77,7 +77,8 @@ try {
       assert.ok(!m.marketErrorFormatter(`HostError: Error(Contract, #${code})`, method).includes('was rejected'), `${method} #${code}`);
   assert.match(m.marketErrorFormatter('HostError: Error(Contract, #10)', 'swap_exact_asset_for_pt'), /enough USTRY/);
   assert.match(m.marketErrorFormatter('HostError: Error(Contract, #3)', 'sell_yt_exact_in'), /PT or YT/);
-  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #10)', 'set_timelock'), /was rejected/);
+  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #10)', 'set_timelock'), /waiting period/);
+  assert.match(m.marketErrorFormatter('HostError: Error(Contract, #999)', 'set_timelock'), /^set timelock was rejected/);
 
   // ---- percent formatting -----------------------------------------------------------------------
   assert.equal(m.pct(35_000_000_000n), '3.50%');

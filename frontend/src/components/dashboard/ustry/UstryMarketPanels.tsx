@@ -16,7 +16,10 @@ import { cn } from '@/lib/utils';
 import { quantity, units } from '@/lib/ustry';
 import {
   DEFAULT_SLIPPAGE_BPS,
+  firstDepositInBand,
+  firstDepositPtShare,
   pct,
+  poolIsEmpty,
   proportionalAdd,
   writeAddLiquidity,
   writeRemoveLiquidity,
@@ -25,6 +28,12 @@ import type { UstryDashboardModel } from './useUstryDashboard';
 import type { UstryMarketModel } from './useUstryMarket';
 
 type Props = { model: UstryDashboardModel };
+
+/** Remove-liquidity tolerance choices, in basis points. Each leg of a removal is bounded below its
+ *  share of the pool read now, and a trade between the read and the confirmation moves PT against
+ *  USTRY, so the bound has to leave room for that: 1% was too tight and reverted on a small trade. */
+const REMOVE_TOLERANCE_BPS = [100n, 300n, 500n, 1_000n] as const;
+const DEFAULT_REMOVE_TOLERANCE_BPS = 300n;
 
 const amountOf = (value: string) => {
   try {
@@ -40,8 +49,13 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
   const [ptValue, setPtValue] = useState('');
   const [assetValue, setAssetValue] = useState('');
   const [sharePct, setSharePct] = useState(100);
+  const [removeTolBps, setRemoveTolBps] = useState<bigint>(DEFAULT_REMOVE_TOLERANCE_BPS);
   const ptIn = amountOf(ptValue);
-  const empty = !!d && d.totalShares === 0n;
+  // An empty pool (nobody in it, or only the locked dust) is opened by the market admin: the
+  // contract needs the admin's signature as well as the LP's, and a PT share of 1% to 99%.
+  const empty = !!d && poolIsEmpty(d);
+  const isAdmin = !!m.address && !!d?.admin && m.address === d.admin;
+  const factor = m.data?.state.factor ?? 0n;
   const suggested = d && ptIn > 0n ? proportionalAdd(d, ptIn) : null;
   // Following LPs deposit at the pool ratio; the first LP chooses both amounts.
   const assetIn = empty ? amountOf(assetValue) : (suggested?.assetIn ?? 0n);
@@ -49,7 +63,26 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
   const ptBal = m.data?.holding.pt ?? 0n;
   const asBal = d?.walletAsset ?? 0n;
   const removeShares = d ? (d.lp.shares * BigInt(sharePct)) / 100n : 0n;
-  const blockedAdd = !d ? market.error ?? 'Loading market…' : d.paused ? 'The market is paused.' : m.matured ? 'The series has matured.' : !d.custodyOk ? 'Deposits are frozen while the pool is short (likely a clawback).' : null;
+  /** A leg of the removal, less the user's tolerance for the pool moving before confirmation. */
+  const minOut = (position: bigint) => {
+    const part = (position * BigInt(sharePct)) / 100n;
+    return part - (part * removeTolBps) / 10_000n;
+  };
+  const openShare = empty ? firstDepositPtShare(ptIn, assetIn, factor) : 0n;
+  const openOutOfBand = empty && ptIn > 0n && assetIn > 0n && !firstDepositInBand(openShare);
+  const blockedAdd = !d
+    ? market.error ?? 'Loading market…'
+    : d.paused
+      ? 'The market is paused.'
+      : m.matured
+        ? 'The series has matured.'
+        : !d.custodyOk
+          ? 'Deposits are frozen while the pool is short (likely a clawback).'
+          : empty && !isAdmin
+            ? 'The pool has no liquidity yet. Only the market admin can open an empty pool.'
+            : openOutOfBand
+              ? `PT must be between 1% and 99% of the pool value. This deposit is ${(Number(openShare) / 1e10).toFixed(1)}% PT.`
+              : null;
 
   async function add() {
     if (!m.address || !d) return;
@@ -68,7 +101,7 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
     const share = (x: bigint) => (x * BigInt(sharePct)) / 100n;
     // With full custody, bound each leg below the recorded position. During a clawback haircut
     // the pool pays pro-rata from what it holds, so a position-based bound would always revert.
-    const slip = (x: bigint) => (d.custodyOk ? x - (x * DEFAULT_SLIPPAGE_BPS) / 10_000n : 0n);
+    const slip = (x: bigint) => (d.custodyOk ? x - (x * removeTolBps) / 10_000n : 0n);
     await m.run('Remove liquidity', () =>
       writeRemoveLiquidity(m.activeSeries, wallet, removeShares, slip(share(d.lp.pt)), slip(share(d.lp.asset))),
     );
@@ -122,7 +155,7 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                 <>
                   <AmountField label="PT" token="PT" value={ptValue} onChange={setPtValue} balance={m.address ? `${units(ptBal)} PT` : undefined} onMax={ptBal > 0n ? () => setPtValue(units(ptBal)) : undefined} invalid={ptIn > ptBal} />
                   {empty ? (
-                    <AmountField label="USTRY" token="USTRY" value={assetValue} onChange={setAssetValue} balance={m.address ? `${units(asBal)} USTRY` : undefined} invalid={assetIn > asBal} hint="First liquidity: any ratio opens the pool at its configured rate." />
+                    <AmountField label="USTRY" token="USTRY" value={assetValue} onChange={setAssetValue} balance={m.address ? `${units(asBal)} USTRY` : undefined} invalid={assetIn > asBal} hint="Opening a pool sets its starting ratio. The market admin signs, and PT must be 1% to 99% of the pool value." />
                   ) : (
                     <AmountField label="USTRY (at pool ratio)" token="USTRY" value={assetIn > 0n ? units(assetIn) : ''} placeholder="—" balance={m.address ? `${units(asBal)} USTRY` : undefined} invalid={assetIn > asBal} />
                   )}
@@ -145,6 +178,30 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                       {d && !d.custodyOk ? ' before the pro-rata haircut' : ''}
                     </p>
                   </div>
+                  <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between">
+                    <span className="text-muted-foreground">Tolerance for price moves</span>
+                    <div className="flex flex-wrap gap-1">
+                      {REMOVE_TOLERANCE_BPS.map((bps) => (
+                        <button
+                          key={String(bps)}
+                          type="button"
+                          onClick={() => setRemoveTolBps(bps)}
+                          className={
+                            bps === removeTolBps
+                              ? 'rounded-md border border-brand/60 bg-brand/10 px-2 py-1 font-medium text-brand-text tabular-nums'
+                              : 'rounded-md border border-border px-2 py-1 text-muted-foreground tabular-nums hover:border-brand/40'
+                          }
+                        >
+                          {Number(bps) / 100}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[12px] text-muted-foreground">
+                    {d && d.custodyOk
+                      ? `Minimum you receive: ${units(minOut(d.lp.pt))} PT + ${units(minOut(d.lp.asset))} USTRY. If a trade moves the pool before you confirm, the removal is refused and nothing changes: try again or raise the tolerance.`
+                      : 'The pool pays pro-rata from what it holds, so no minimum applies.'}
+                  </p>
                   <Button className="w-full" disabled={!m.address || !m.onCorrectNetwork || m.busy || !d || removeShares <= 0n} onClick={() => void remove()}>
                     {m.busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     Remove liquidity
@@ -166,9 +223,14 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                 <EmptyState icon={Droplets} title={market.error ? 'Market unavailable' : 'Loading pool…'} body={market.error ?? undefined} />
               ) : (
                 <>
+                  {empty && (
+                    <p role="status" className="rounded-lg border border-ember/25 bg-ember/8 px-3 py-2 text-ember-text">
+                      The pool has no liquidity yet. Trading opens once the market admin adds the first liquidity.
+                    </p>
+                  )}
                   <Row label="PT reserve">{units(d.ptReserve)} PT</Row>
                   <Row label="USTRY reserve">{units(d.assetReserve)} USTRY (≈ ${units(d.assetReserveUsd).split('.')[0]} at high-water NAV)</Row>
-                  <Row label="PT price">{d.ptPrice > 0n ? (Number(d.ptPrice) / 1e12).toFixed(6) : '—'}</Row>
+                  <Row label="PT price (USD per $1 of face)">{d.ptPrice > 0n ? `$${(Number(d.ptPrice) / 1e12).toFixed(6)}` : '—'}</Row>
                   <Row label="Implied NAV growth">{pct(d.impliedApy, 3)}</Row>
                   <Row label="YT minting">{d.ytEntryOpen ? 'Open' : 'Waiting on NAV / series'}</Row>
                   <Row label="Custody">{d.custodyOk ? 'Fully backed' : 'Short — exits pro-rata'}</Row>
