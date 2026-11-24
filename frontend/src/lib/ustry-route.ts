@@ -15,17 +15,24 @@ export type FundAsset = 'usdc' | 'ustry';
 export type RouteProduct = 'receipt' | 'ptyt';
 export type RouteDirection = 'enter' | 'exit';
 
-export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'yt' | 'receipt';
+/** `sr` is the Blend-backed SR share (see `blend-route.ts`). */
+export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'yt' | 'receipt' | 'sr';
 export type RouteNode = { kind: RouteNodeKind; label: string };
 export type RouteEdge = {
-  /** `dex`: the Stellar DEX swap. `series`: the series contract call. `market`: a trade on the
-   *  PT/USTRY market. */
-  kind: 'dex' | 'series' | 'market';
+  /** `dex`: the Stellar DEX swap. `series`: the series contract call. `market`: a trade on a
+   *  PT/YT market. `blend`: a supply to, or withdrawal from, the Blend lending pool. */
+  kind: 'dex' | 'series' | 'market' | 'blend';
   /** Pill on the connector. `short` is used where the strip is narrow. */
   label: string;
   short: string;
   /** Status line while this edge's transaction is in flight. */
   doing: string;
+  /**
+   * Which wallet signature (0-based) carries this edge. Omitted means one signature per edge,
+   * which is every USTRY route. Blend's router performs two hops in one signature, so its edges
+   * share an index.
+   */
+  tx?: number;
 };
 export type FundRoute = {
   nodes: RouteNode[];

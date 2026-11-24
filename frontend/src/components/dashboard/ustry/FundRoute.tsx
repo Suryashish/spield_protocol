@@ -1,13 +1,16 @@
 import { Fragment, type CSSProperties } from 'react';
-import { ArrowLeftRight, Check, Landmark, Package, Repeat2, X, Zap } from 'lucide-react';
+import { ArrowLeftRight, Building2, Check, Landmark, Layers, Package, Repeat2, X, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { FundRoute as Route, RouteEdge, RouteNodeKind } from '@/lib/ustry-route';
 
 /**
- * The "how your funds move" strip inside the USTRY deposit, SR Wrapper and PT/YT trade cards.
+ * The "how your funds move" strip inside the USTRY deposit, SR Wrapper and PT/YT trade cards, and
+ * the Blend PT/YT trade card.
  *
- * Nodes are the assets the funds pass through; each connector is one wallet confirmation, with
- * the venue (Stellar DEX or the series contract) sitting on the line as a pill. A packet runs
+ * Nodes are the assets the funds pass through; each connector is one hop, with the venue (Stellar
+ * DEX, the series contract, a market, or the Blend pool) sitting on the line as a pill. A hop is
+ * one wallet confirmation unless its edge names a shared signature (`tx`) — Blend's router does
+ * two hops in one, and they then run and complete together. A packet runs
  * along each connector: slowly while previewing, quickly on the step in flight. Finished
  * connectors fill in and their destination node gets a check, so a two-step USDC deposit shows
  * its own progress where the user is already looking.
@@ -26,6 +29,8 @@ function Glyph({ kind }: { kind: RouteNodeKind }) {
       return <Landmark size={15} strokeWidth={2} />;
     case 'receipt':
       return <Package size={15} strokeWidth={2} />;
+    case 'sr':
+      return <Layers size={15} strokeWidth={2} />;
     case 'pt':
       return <span className="text-[10px] leading-none font-bold tracking-tight">PT</span>;
     case 'yt':
@@ -48,6 +53,8 @@ const DISC: Record<RouteNodeKind, string> = {
   pt: 'border-brand/30 bg-brand/10 text-brand-text',
   yt: 'border-ember/30 bg-ember/10 text-ember-text',
   ptyt: 'border-border bg-card text-foreground',
+  // SR is a share of a USDC position in Blend: USDC's colour, its own glyph.
+  sr: 'border-usdc/30 bg-usdc/10 text-usdc-text',
 };
 
 function Connector({
@@ -59,7 +66,8 @@ function Connector({
   status: 'pending' | 'active' | 'done' | 'failed';
   preview: boolean;
 }) {
-  const dex = edge.kind === 'dex';
+  // USDC itself moving (a DEX swap, or a Blend supply/withdrawal) runs in USDC's colour.
+  const dex = edge.kind === 'dex' || edge.kind === 'blend';
   const running = status === 'active' || (status === 'pending' && preview);
   return (
     <li
@@ -97,6 +105,8 @@ function Connector({
       >
         {status === 'failed' ? (
           <X size={10} />
+        ) : edge.kind === 'blend' ? (
+          <Building2 size={10} />
         ) : dex ? (
           <ArrowLeftRight size={10} />
         ) : edge.kind === 'market' ? (
@@ -121,30 +131,40 @@ export default function FundRoute({
   /** Animate the packets at preview speed (an amount is entered and nothing is running). */
   preview: boolean;
 }) {
-  const steps = route.edges.length;
-  const edgeStatus = (i: number) =>
-    progress.state === 'done'
+  // `progress.step` counts SIGNATURES. Each edge belongs to one; without `tx`, edge i is signature i.
+  const txOf = (i: number) => route.edges[i].tx ?? i;
+  const steps = route.edges.reduce((n, _, i) => Math.max(n, txOf(i) + 1), 0);
+  const edgeStatus = (i: number) => {
+    const t = txOf(i);
+    return progress.state === 'done'
       ? 'done'
       : progress.state === 'running'
-        ? i < progress.step
+        ? t < progress.step
           ? 'done'
-          : i === progress.step
+          : t === progress.step
             ? 'active'
             : 'pending'
         : progress.state === 'failed'
-          ? i < progress.step
+          ? t < progress.step
             ? 'done'
-            : i === progress.step
+            : t === progress.step
               ? 'failed'
               : 'pending'
           : 'pending';
+  };
+  // What the signature in flight is doing: its hops' descriptions, joined.
+  const doingAt = (step: number) =>
+    route.edges
+      .filter((_, i) => txOf(i) === step)
+      .map((e, k) => (k === 0 ? e.doing : e.doing.charAt(0).toLowerCase() + e.doing.slice(1)))
+      .join(', then ');
   // A node is reached once the edge into it has finished; the first node is where funds start.
   const reached = (i: number) => i > 0 && edgeStatus(i - 1) === 'done';
   const target = (i: number) => i > 0 && edgeStatus(i - 1) === 'active';
   const busy = progress.state === 'running';
   const status =
     progress.state === 'running'
-      ? `Step ${progress.step + 1} of ${steps}: ${route.edges[progress.step].doing}…`
+      ? `Step ${progress.step + 1} of ${steps}: ${doingAt(progress.step)}…`
       : progress.state === 'done'
         ? `Done. ${route.nodes.at(-1)!.label} is in your wallet.`
         : progress.state === 'failed'
@@ -161,11 +181,17 @@ export default function FundRoute({
         <span className="eyebrow">How your funds move</span>
         <span
           className={cn(
-            'eyebrow rounded-full px-1.5 py-0.5',
+            // Never wraps: in a narrow card (the Blend trade panel) the badge otherwise breaks into
+            // two lines; the heading beside it is the part that gives way.
+            'eyebrow shrink-0 rounded-full px-1.5 py-0.5 whitespace-nowrap',
             steps === 1 ? 'bg-brand/10 text-brand-text' : 'text-subtle',
           )}
         >
-          {steps === 1 ? 'Direct · 1 signature' : `${steps} signatures`}
+          {steps === 1
+            ? route.edges.length === 1
+              ? 'Direct · 1 signature'
+              : '1 signature'
+            : `${steps} signatures`}
         </span>
       </div>
       <ol className="flex items-start justify-center" aria-label="Route of your funds">

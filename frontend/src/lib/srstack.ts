@@ -6,7 +6,6 @@ import {
   i128,
   u32,
   u64,
-  fromBaseUnits,
   readContract,
   toBaseUnits,
   writeContract,
@@ -971,19 +970,51 @@ export const buyYtFromUsdc = async (
   const steps = held >= srBudget ? 1 : 2;
 
   if (held < srBudget) {
-    onProgress?.('wrap', steps);
     // Wrap the shortfall, converted at the current rate and rounded up so one stroop of drift
     // cannot leave us a stroop short after signing.
     const rate = await getExchangeRate();
     const shortfallUsdc = srToUsdc(srBudget - held, rate) + 1n;
-    await wrapUsdc(wallet, fromBaseUnits(shortfallUsdc).toString());
+
+    // ── Never wrap more USDC than the wallet holds ─────────────────────────────────────────────
+    // The panel sizes the YT to use almost the whole USDC budget, and the pad above then puts the
+    // wrap ~3% OVER it. For a user spending their full balance (MAX) that made `sr.deposit` fail
+    // for lack of USDC even though they could afford the trade. Wrap at most the balance; the pad
+    // only has to cover drift, and the ceiling below is capped to what actually arrives.
+    const usdcHeld = await safeBalance(SR_CONTRACTS.usdc, wallet);
+    const minimumUsdc = held < srNeeded ? srToUsdc(srNeeded - held, rate) + 1n : 0n;
+    if (usdcHeld < minimumUsdc) {
+      throw new Error('Not enough USDC in this wallet for that size. Try a smaller amount.');
+    }
+    const wrapUnits = shortfallUsdc < usdcHeld ? shortfallUsdc : usdcHeld;
+
+    onProgress?.('wrap', steps);
+    // Exact base units, not a float round-trip: `fromBaseUnits(x).toString()` can yield "1e-7".
+    await writeContract(wallet, SR_CONTRACTS.sr, 'deposit', [
+      addr(wallet),
+      addr(wallet),
+      i128(wrapUnits),
+      i128(0n),
+    ]);
   }
+
+  // Cap the ceiling at the SR the wallet really holds now. The market pulls the WHOLE ceiling and
+  // refunds the rest (`srmarket::buy_yt_exact_out`), so a ceiling above the balance fails the
+  // transfer. Re-read rather than predict: the wrap mints at the live rate.
+  const srHeld = await safeBalance(SR_CONTRACTS.sr, wallet);
+  if (srHeld < srNeeded) {
+    throw new Error(
+      held < srBudget
+        ? 'The wrap completed but produced less SR than this size needs. The SR is in your wallet; try a slightly smaller YT amount, paying with SR.'
+        : 'Not enough SR in this wallet for that size. Try a smaller amount.',
+    );
+  }
+  const maxIn = srBudget < srHeld ? srBudget : srHeld;
 
   onProgress?.('buy', steps);
   return writeContract(wallet, SR_CONTRACTS.market, 'buy_yt_exact_out', [
     addr(wallet),
     i128(ytOut),
-    i128(srBudget),
+    i128(maxIn),
     u32(0),
   ]);
 };
@@ -1157,8 +1188,12 @@ export const claimYieldToUsdc = (wallet: string): Promise<WriteResult> => {
  *
  * Returns `0n` when the pool cannot fill anything at that budget.
  */
-export const solveYtFaceForUsdc = async (usdcBudget: bigint): Promise<bigint> => {
-  if (!ROUTER_AVAILABLE || usdcBudget <= 0n) return 0n;
+const solveYtFace = async (
+  usdcBudget: bigint,
+  /** What `face` of YT costs, in the budget's own unit (USDC or SR). 0 = the pool cannot fill it. */
+  costOf: (face: bigint) => Promise<bigint>,
+): Promise<bigint> => {
+  if (usdcBudget <= 0n) return 0n;
 
   // Opening guess. The multiplier depends on the series: YT costs roughly the yield over the
   // remaining term, so a 90-day 5% pool prices it near 1.2% of face (~80x) while a 30-day 2.5% one
@@ -1176,7 +1211,7 @@ export const solveYtFaceForUsdc = async (usdcBudget: bigint): Promise<bigint> =>
   // WORSE answer: measured on a 2.6 USDC PT reserve, a 1 USDC budget found a fill on its last
   // allowed probe while a 2 USDC budget ran out one step short and quoted nothing at all.
   for (let i = 0; i < 40 && face > 0n; i += 1) {
-    cost = await quoteBuyYtFromUsdc(face);
+    cost = await costOf(face);
     if (cost > 0n) break;
     face /= 2n;
   }
@@ -1196,17 +1231,135 @@ export const solveYtFaceForUsdc = async (usdcBudget: bigint): Promise<bigint> =>
     // pool cannot quote at all, wasting a probe.
     face = i === 0 ? (face + next) / 2n : next;
     if (face <= 0n) break;
-    cost = await quoteBuyYtFromUsdc(face);
+    cost = await costOf(face);
     if (cost <= 0n) {
       // Overshot the pool's capacity. Step back toward the last size that worked.
       face = best > 0n ? (face + best) / 2n : face / 2n;
       if (face <= 0n) break;
-      cost = await quoteBuyYtFromUsdc(face);
+      cost = await costOf(face);
       if (cost <= 0n) break;
     }
     if (cost <= usdcBudget && face > best) best = face;
   }
   return best;
+};
+
+/** YT face a **USDC** budget buys, wrap included (the two-signature route). */
+export const solveYtFaceForUsdc = async (usdcBudget: bigint): Promise<bigint> => {
+  if (!ROUTER_AVAILABLE) return 0n;
+  return solveYtFace(usdcBudget, quoteBuyYtFromUsdc);
+};
+
+/** YT face an **SR** budget buys straight off the market: no wrap, one signature. */
+export const solveYtFaceForSr = async (srBudget: bigint): Promise<bigint> => {
+  if (!SR_DEPLOYED) return 0n;
+  return solveYtFace(srBudget, quoteBuyYt);
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Paying with SR the user already holds
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The router exists so USDC holders never have to think about SR. Users who already hold SR (from
+// the Wrap section, a matured vault, an LP exit) should not have to unwrap and re-wrap through
+// Blend just to trade it: the market itself takes SR, so these go straight there. One signature
+// each, no Blend supply in the transaction, and the SR deposit cap is not touched.
+
+/**
+ * **Buy PT with SR, one signature.** Requires a PT trustline. The floor is sized from a simulation
+ * of the real call (it runs the market's synchronized pricing, which the `quote_buy_pt` view
+ * cannot), falling back to the view when simulation has nothing to say.
+ */
+export const buyPtWithSr = async (
+  wallet: string,
+  srIn: bigint,
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+): Promise<WriteResult> => {
+  if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
+  const quoted = await quoteBuyPt(srIn);
+  if (quoted <= 0n) {
+    throw new Error('No quote available — the pool cannot fill that size right now.');
+  }
+  const simulated = await simulateCall(
+    SR_CONTRACTS.market,
+    'swap_exact_sr_for_pt',
+    [addr(wallet), i128(srIn), i128(0n), u32(0)],
+    wallet,
+  );
+  const basis = simulated !== null && simulated > 0n ? simulated : quoted;
+  return buyPt(wallet, srIn, floorOut(basis, slippageBps));
+};
+
+/**
+ * **Buy exactly `ytOut` YT with SR, one signature.** No PT trustline needed.
+ *
+ * The SR ceiling is padded above the quote (the cost is re-derived on chain from the live index)
+ * and the unused part refunded — but the market PULLS THE WHOLE CEILING FIRST
+ * (`srmarket::buy_yt_exact_out`). A user spending their entire SR balance would then authorize more
+ * SR than they hold and the transfer would fail. So the ceiling is capped at the wallet's balance:
+ * the trade still goes through whenever the balance covers the actual cost.
+ */
+export const buyYtWithSr = async (wallet: string, ytOut: bigint): Promise<WriteResult> => {
+  if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
+  const quoted = await quoteBuyYt(ytOut);
+  if (quoted <= 0n) {
+    throw new Error('No quote available — the pool cannot fill that size right now. Try a smaller amount.');
+  }
+  const held = await safeBalance(SR_CONTRACTS.sr, wallet);
+  if (held < quoted) {
+    throw new Error('Not enough SR in this wallet for that size. Try a smaller amount.');
+  }
+  const padded = quoted + (quoted * YT_MAX_IN_PAD_BPS) / 10_000n + 1n;
+  return buyYtExactOut(wallet, ytOut, padded < held ? padded : held);
+};
+
+/**
+ * Floor for a market sale that pays SR. The `quote_sell_*` views price on SR's stored rate and so
+ * OVER-report a sale whenever nothing has synced recently (`FINAL_CHECK.md` V2-01); simulating the
+ * real call runs the synchronized pricing the submission will run. Falls back to the view.
+ */
+const marketSaleFloor = async (
+  wallet: string,
+  method: 'swap_exact_pt_for_sr' | 'sell_yt_exact_in',
+  amountIn: bigint,
+  quoted: bigint,
+  slippageBps: bigint,
+): Promise<bigint> => {
+  if (!SR_CONTRACTS) return floorOut(quoted, slippageBps);
+  const simulated = await simulateCall(
+    SR_CONTRACTS.market,
+    method,
+    [addr(wallet), i128(amountIn), i128(0n), u32(0)],
+    wallet,
+  );
+  return floorOut(simulated !== null && simulated > 0n ? simulated : quoted, slippageBps);
+};
+
+/** **Sell PT for SR, one signature.** The proceeds stay in SR (no Blend withdrawal). */
+export const sellPtForSr = async (
+  wallet: string,
+  ptIn: bigint,
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+): Promise<WriteResult> => {
+  if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
+  const quoted = await quoteSellPt(ptIn);
+  if (quoted <= 0n) throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
+  return sellPt(wallet, ptIn, await marketSaleFloor(wallet, 'swap_exact_pt_for_sr', ptIn, quoted, slippageBps));
+};
+
+/**
+ * **Sell YT for SR, one signature** — half of {@link sellYtToUsdc}, without the unwrap leg. Accrued
+ * yield is settled, not paid, and stays claimable.
+ */
+export const sellYtForSr = async (
+  wallet: string,
+  ytIn: bigint,
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+): Promise<WriteResult> => {
+  if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
+  const quoted = await quoteSellYt(ytIn);
+  if (quoted <= 0n) throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
+  return sellYt(wallet, ytIn, await marketSaleFloor(wallet, 'sell_yt_exact_in', ytIn, quoted, slippageBps));
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

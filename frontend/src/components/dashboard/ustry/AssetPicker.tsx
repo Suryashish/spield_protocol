@@ -1,12 +1,15 @@
-import { ChevronDown, Check, Landmark, Package } from 'lucide-react';
+import { ChevronDown, Check, Landmark, Layers, Package } from 'lucide-react';
 import { Select as SelectPrimitive } from 'radix-ui';
 import { SelectContent } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { units } from '@/lib/ustry';
 import type { FundAsset } from '@/lib/ustry-route';
 
-/** Everything the picker can offer: the funding assets, plus sUSTRY receipts for the PT/YT market. */
-export type PickerAsset = FundAsset | 'sustry';
+/**
+ * Everything the picker can offer: the funding assets, sUSTRY receipts for the USTRY PT/YT market,
+ * and SR (the Blend-backed share) for the Blend PT/YT market.
+ */
+export type PickerAsset = FundAsset | 'sustry' | 'sr';
 export type PickerOption<T extends PickerAsset> = { id: T; name: string; note: string };
 
 /**
@@ -36,6 +39,8 @@ function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
         <span className={cn('font-display leading-none font-semibold', size === 'sm' ? 'text-[11px]' : 'text-[13px]')}>
           $
         </span>
+      ) : asset === 'sr' ? (
+        <Layers size={icon} strokeWidth={2} />
       ) : asset === 'sustry' ? (
         // The same receipt glyph the route strip and the wrapper card use for sUSTRY.
         <Package size={icon} strokeWidth={2} />

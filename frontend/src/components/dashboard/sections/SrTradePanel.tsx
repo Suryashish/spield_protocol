@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   Loader2,
@@ -14,6 +14,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
+import AssetPicker, { type PickerOption } from '../ustry/AssetPicker';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
+import { blendTradeRoute } from '@/lib/blend-route';
 import { useWallet } from '@/context/WalletContext';
 import { useNav } from '@/context/NavContext';
 import { useTxAction } from '@/lib/useTxAction';
@@ -31,6 +34,17 @@ import {
   quoteBuyYtFromUsdc,
   quoteSellYtForUsdc,
   solveYtFaceForUsdc,
+  solveYtFaceForSr,
+  quoteBuyPt,
+  quoteBuyYt,
+  srToUsdc,
+  ytLeverage,
+  buyPtWithSr,
+  buyYtWithSr,
+  quoteSellPt,
+  quoteSellYt,
+  sellPtForSr,
+  sellYtForSr,
   buyPtWithUsdc,
   sellPtForUsdc,
   splitAdvice,
@@ -72,6 +86,24 @@ const ASSETS: { id: Asset; label: string }[] = [
 const SIDES: { id: Side; label: string; hint: Record<Asset, string> }[] = [
   { id: 'buy', label: 'Buy', hint: { pt: 'Lock a fixed return', yt: 'Leveraged on yield' } },
   { id: 'sell', label: 'Sell', hint: { pt: 'Exit before maturity', yt: 'Take yield off the table' } },
+];
+
+/**
+ * The cash side of a trade: what a BUY is paid with, and what a SALE pays out in.
+ *
+ * USDC goes through the router (wrap or unwrap included). SR goes straight to the market: one
+ * signature either way, no Blend supply or withdrawal, and a buy never touches the deposit cap.
+ */
+type CashAsset = 'usdc' | 'sr';
+
+const PAY_OPTIONS: PickerOption<CashAsset>[] = [
+  { id: 'usdc', name: 'USDC', note: 'Wrapped into SR for you' },
+  { id: 'sr', name: 'SR', note: 'Straight to the market, one signature' },
+];
+
+const RECEIVE_OPTIONS: PickerOption<CashAsset>[] = [
+  { id: 'usdc', name: 'USDC', note: 'SR unwrapped for you' },
+  { id: 'sr', name: 'SR', note: 'Kept as SR, one signature' },
 ];
 
 const modeOf = (side: Side, asset: Asset): Mode =>
@@ -117,10 +149,24 @@ const SrTradePanel = () => {
 
   const [side, setSide] = useState<Side>('buy');
   const [asset, setAsset] = useState<Asset>('pt');
+  const [cashAsset, setCashAsset] = useState<CashAsset>('usdc');
   const [amount, setAmount] = useState('');
+  /** The "how your funds move" strip: which signature is in flight, or how the last trade ended. */
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  const route = useMemo(() => blendTradeRoute(side, asset, cashAsset), [side, asset, cashAsset]);
   const [stats, setStats] = useState<SrMarketStats | null>(null);
   const [portfolio, setPortfolio] = useState<SrPortfolio | null>(null);
-  const [, setRate] = useState<bigint>(10n ** 12n);
+  const [rate, setRate] = useState<bigint>(10n ** 12n);
+  // `rate` starts at par as a placeholder. Every SR -> USDC figure waits for the real one, or it
+  // would be off by the whole accrued yield (~7% on testnet) for the first moment after load.
+  const [rateReady, setRateReady] = useState(false);
   const [slippageBps, setSlippageBps] = useState<bigint>(DEFAULT_SLIPPAGE_BPS);
   // ECO-01: null for almost every trade — it only speaks up when splitting would actually pay.
   const [advice, setAdvice] = useState<SplitAdvice | null>(null);
@@ -139,6 +185,7 @@ const SrTradePanel = () => {
     const [s, r] = await Promise.all([getMarketStats(), getExchangeRate()]);
     setStats(s);
     setRate(r);
+    setRateReady(true);
     if (address) setPortfolio(await getPortfolio(address));
   }, [address]);
 
@@ -158,20 +205,30 @@ const SrTradePanel = () => {
     setAmount('');
     setQuote(null);
     setYtFace(0n);
+    // A new route: the last trade's finished or failed strip no longer describes it.
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
   };
 
   const parsed = Number(amount);
   const amountValid = amount !== '' && !Number.isNaN(parsed) && parsed > 0;
 
-  const payToken = mode === 'buyPt' || mode === 'buyYt' ? 'USDC' : mode === 'sellYt' ? 'YT' : 'PT';
-  const getToken = mode === 'buyPt' ? 'PT' : mode === 'buyYt' ? 'YT' : 'USDC';
+  const buying = side === 'buy';
+  const cashToken = cashAsset === 'sr' ? 'SR' : 'USDC';
+  // SR on the pay side (a buy) or on the receive side (a sale).
+  const paySr = buying && cashAsset === 'sr';
+  const receiveSr = !buying && cashAsset === 'sr';
+  const payToken = buying ? cashToken : mode === 'sellYt' ? 'YT' : 'PT';
+  const getToken = mode === 'buyPt' ? 'PT' : mode === 'buyYt' ? 'YT' : cashToken;
 
   const payBalance =
     payToken === 'USDC'
       ? (portfolio?.usdc ?? 0n)
-      : payToken === 'PT'
-        ? (portfolio?.pt ?? 0n)
-        : (portfolio?.yt ?? 0n);
+      : payToken === 'SR'
+        ? (portfolio?.sr ?? 0n)
+        : payToken === 'PT'
+          ? (portfolio?.pt ?? 0n)
+          : (portfolio?.yt ?? 0n);
   const payBalanceHuman = fromBaseUnits(payBalance);
   const overBalance = amountValid && parsed > payBalanceHuman;
 
@@ -194,13 +251,14 @@ const SrTradePanel = () => {
       const units = toBaseUnits(amount);
       let q = 0n;
       let face = 0n;
-      if (mode === 'buyPt') q = await quoteBuyPtWithUsdc(units);
-      else if (mode === 'sellPt') q = await quoteSellPtForUsdc(units);
+      if (mode === 'buyPt') q = paySr ? await quoteBuyPt(units) : await quoteBuyPtWithUsdc(units);
+      else if (mode === 'sellPt') q = receiveSr ? await quoteSellPt(units) : await quoteSellPtForUsdc(units);
       else if (mode === 'buyYt') {
-        // Invert: the user gave a budget, the contract needs a face.
-        face = await solveYtFaceForUsdc(units);
-        q = face > 0n ? await quoteBuyYtFromUsdc(face) : 0n;
-      } else if (mode === 'sellYt') q = await quoteSellYtForUsdc(units);
+        // Invert: the user gave a budget, the contract needs a face. `q` is the COST, in the
+        // pay asset — USDC through the router, SR straight off the market.
+        face = paySr ? await solveYtFaceForSr(units) : await solveYtFaceForUsdc(units);
+        q = face > 0n ? (paySr ? await quoteBuyYt(face) : await quoteBuyYtFromUsdc(face)) : 0n;
+      } else if (mode === 'sellYt') q = receiveSr ? await quoteSellYt(units) : await quoteSellYtForUsdc(units);
       if (!cancelled) {
         setQuote(q);
         setYtFace(face);
@@ -212,7 +270,7 @@ const SrTradePanel = () => {
       clearTimeout(timer);
       setQuoting(false);
     };
-  }, [amount, amountValid, mode]);
+  }, [amount, amountValid, mode, paySr, receiveSr]);
 
   // ECO-01 — is this trade big enough that splitting it would beat one shot?
   //
@@ -225,7 +283,9 @@ const SrTradePanel = () => {
       setAdvice(null);
       return;
     }
-    const notional = mode === 'buyYt' ? ytFace : toBaseUnits(amount);
+    // An SR amount is converted to its USDC worth, the unit `splitAdvice` measures in.
+    const notional =
+      mode === 'buyYt' ? ytFace : paySr ? srToUsdc(toBaseUnits(amount), rate) : toBaseUnits(amount);
     if (notional <= 0n) {
       setAdvice(null);
       return;
@@ -237,45 +297,76 @@ const SrTradePanel = () => {
     return () => {
       cancelled = true;
     };
-  }, [amount, amountValid, mode, ytFace]);
+  }, [amount, amountValid, mode, ytFace, paySr, rate]);
 
   const onSubmit = async () => {
     if (!address || !amountValid) return;
     const units = toBaseUnits(amount);
     const label = {
-      buyPt: 'Buying PT with USDC',
-      sellPt: 'Selling PT for USDC',
-      buyYt: 'Buying YT with USDC',
-      sellYt: 'Selling YT for USDC',
+      buyPt: `Buying PT with ${payToken}`,
+      sellPt: `Selling PT for ${getToken}`,
+      buyYt: `Buying YT with ${payToken}`,
+      sellYt: `Selling YT for ${getToken}`,
     }[mode];
+
+    // The share card speaks USDC, so an SR payment is shown at its USDC worth.
+    const inUsdc = (v: bigint) => (paySr ? srToUsdc(v, rate) : v);
 
     // Only a buy gets a share card: it is the investment. A sale is an exit. For YT the quote is
     // the COST and `ytFace` the size, the reverse of PT, where the quote is what arrives.
     const card =
-      stats && quote !== null && quote > 0n
+      stats && quote !== null && quote > 0n && (!paySr || rateReady)
         ? mode === 'buyPt'
-          ? buyPtCard({ paid: units, pt: quote, expiry: stats.expiry })
+          ? buyPtCard({ paid: inUsdc(units), pt: quote, expiry: stats.expiry })
           : mode === 'buyYt' && ytFace > 0n
-            ? buyYtCard({ paid: quote, yt: ytFace, expiry: stats.expiry })
+            ? buyYtCard({ paid: inUsdc(quote), yt: ytFace, expiry: stats.expiry })
             : undefined
         : undefined;
 
-    await run(label, async () => {
+    // Drives the route strip: `current` is the signature in flight.
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    let current = 0;
+    const begin = (i: number) => {
+      current = i;
+      setProgress({ state: 'running', step: i });
+    };
+    begin(0);
+
+    const ok = await run(label, async () => {
       switch (mode) {
         case 'buyPt':
-          return buyPtWithUsdc(address, amount, slippageBps);
+          return paySr
+            ? buyPtWithSr(address, units, slippageBps)
+            : buyPtWithUsdc(address, amount, slippageBps);
         case 'sellPt':
-          return sellPtForUsdc(address, units, slippageBps);
+          return receiveSr
+            ? sellPtForSr(address, units, slippageBps)
+            : sellPtForUsdc(address, units, slippageBps);
         case 'buyYt':
           if (ytFace <= 0n) throw new Error('No fillable size at that budget — try less.');
-          return buyYtFromUsdc(address, ytFace, (step, of) => setYtStep(of > 1 ? `${step === 'wrap' ? 1 : 2} of ${of}` : null));
+          if (paySr) return buyYtWithSr(address, ytFace);
+          // When the wallet already holds enough SR the wrap is skipped and only the buy runs;
+          // the strip then goes straight to the buy hop, with the SR already in hand.
+          return buyYtFromUsdc(address, ytFace, (step, of) => {
+            begin(step === 'wrap' ? 0 : 1);
+            setYtStep(of > 1 ? `${step === 'wrap' ? 1 : 2} of ${of}` : null);
+          });
         case 'sellYt':
+          // Into SR it is one transaction: just the sale, no unwrap leg.
+          if (receiveSr) return sellYtForSr(address, units, slippageBps);
           // Two transactions — see `srstack.sellYtToUsdc`. Same shape as the buy.
-          return sellYtToUsdc(address, units, (step, of) =>
-            setYtStep(`${step === 'sell' ? 1 : 2} of ${of}`),
-          );
+          return sellYtToUsdc(address, units, (step, of) => {
+            begin(step === 'sell' ? 0 : 1);
+            setYtStep(`${step === 'sell' ? 1 : 2} of ${of}`);
+          });
       }
     }, card);
+    if (ok) {
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
+    } else {
+      setProgress({ state: 'failed', step: current });
+    }
     setAmount('');
     setYtStep(null);
     void refresh();
@@ -326,7 +417,21 @@ const SrTradePanel = () => {
 
   const quoteHuman = quote !== null ? fromBaseUnits(quote) : null;
   const ytFaceHuman = fromBaseUnits(ytFace);
-  const leverage = mode === 'buyYt' && quote && quote > 0n ? Number(ytFace) / Number(quote) : 0;
+  // Leverage is face over the USDC worth of the cost, whichever asset paid it.
+  const leverage =
+    mode === 'buyYt' && quote && quote > 0n
+      ? paySr
+        ? rateReady
+          ? ytLeverage(ytFace, quote, rate)
+          : 0
+        : Number(ytFace) / Number(quote)
+      : 0;
+  // What the PT buy actually spent, in USDC — the basis of its fixed return.
+  const paidUsdcHuman = amountValid
+    ? paySr
+      ? fromBaseUnits(srToUsdc(toBaseUnits(amount), rate))
+      : parsed
+    : 0;
 
   // What the "you receive" box shows. For a YT buy the quote is the *cost*, not the output.
   const receiveDisplay = !amountValid
@@ -360,11 +465,15 @@ const SrTradePanel = () => {
                   it to take yield off the table.
                 </span>
                 <span className="block">
-                  {asset === 'pt'
-                    ? 'One signature, straight from USDC: the SR wrap happens inside the transaction.'
-                    : side === 'buy'
-                      ? 'Two signatures: wrap, then buy. A Blend deposit and a curve trade do not fit in one transaction; if you already hold SR, it is just one.'
-                      : 'Two signatures: sell, then unwrap. A curve trade and a Blend withdrawal do not fit in one transaction.'}
+                  {paySr
+                    ? 'Paying with SR: one signature, straight to the market. No wrap and no Blend deposit is involved.'
+                    : receiveSr
+                      ? 'Receiving SR: one signature, straight from the market. No Blend withdrawal is involved; unwrap later in the SR Wrapper if you want USDC.'
+                      : asset === 'pt'
+                      ? 'One signature, straight from USDC: the SR wrap happens inside the transaction.'
+                      : side === 'buy'
+                        ? 'Two signatures: wrap, then buy. A Blend deposit and a curve trade do not fit in one transaction; if you already hold SR, it is just one.'
+                        : 'Two signatures: sell, then unwrap. A curve trade and a Blend withdrawal do not fit in one transaction.'}
                 </span>
               </span>
             }
@@ -469,11 +578,27 @@ const SrTradePanel = () => {
         )}
 
         <AmountField
-          label={mode === 'buyYt' ? 'You spend (USDC max budget)' : `You pay (${payToken})`}
+          label={mode === 'buyYt' ? `You spend (${payToken} max budget)` : `You pay (${payToken})`}
           value={amount}
           onChange={setAmount}
           balance={String(payBalanceHuman)}
           onMax={() => setAmount(String(payBalanceHuman))}
+          token={payToken}
+          tokenControl={
+            buying ? (
+              <AssetPicker<CashAsset>
+                label="Pay with"
+                value={cashAsset}
+                onChange={(next) => {
+                  setCashAsset(next);
+                  resetEntry();
+                }}
+                balances={{ usdc: portfolio?.usdc ?? null, sr: portfolio?.sr ?? null }}
+                options={PAY_OPTIONS}
+                disabled={busy || matured}
+              />
+            ) : undefined
+          }
         />
 
         <div className="flex justify-center">
@@ -484,7 +609,7 @@ const SrTradePanel = () => {
         <div className="rounded-lg border bg-muted/30 p-3 text-sm">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-muted-foreground">
-              <span>You receive ({getToken})</span>
+              <span>You receive{buying ? ` (${getToken})` : ''}</span>
               {mode === 'sellYt' && (
                 <InfoTooltip
                   content="Selling credits the yield you have already earned rather than paying it out — it stays claimable in the Yield card, and the sale cannot strand it."
@@ -492,14 +617,34 @@ const SrTradePanel = () => {
                 />
               )}
             </span>
-            <span className="font-medium tabular-nums">
+            <span className="flex items-center gap-2 font-medium tabular-nums">
               {quoting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
               ) : (
                 receiveDisplay
               )}
+              {/* On a sale the payout asset is the user's choice, picked right where it lands. */}
+              {!buying && (
+                <AssetPicker<CashAsset>
+                  label="Receive in"
+                  value={cashAsset}
+                  onChange={(next) => {
+                    setCashAsset(next);
+                    resetEntry();
+                  }}
+                  balances={{ usdc: portfolio?.usdc ?? null, sr: portfolio?.sr ?? null }}
+                  options={RECEIVE_OPTIONS}
+                  disabled={busy || matured}
+                />
+              )}
             </span>
           </div>
+
+          {receiveSr && rateReady && quote !== null && quote > 0n && amountValid && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              ≈ {fmtTok(fromBaseUnits(srToUsdc(quote, rate)))} USDC at the current SR rate.
+            </p>
+          )}
 
           {mode === 'buyYt' && leverage > 0 && (
             <div className="mt-2.5 space-y-2 text-xs">
@@ -515,12 +660,17 @@ const SrTradePanel = () => {
                 <div className="flex items-center justify-between font-medium">
                   <span>Actual cost to your wallet:</span>
                   <span className="tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
-                    {fmtTok(quoteHuman ?? 0)} USDC
+                    {fmtTok(quoteHuman ?? 0)} {payToken}
                   </span>
                 </div>
+                {paySr && rateReady && quote !== null && quote > 0n && (
+                  <p className="mt-1 text-[11px] text-muted-foreground leading-tight">
+                    ≈ {fmtTok(fromBaseUnits(srToUsdc(quote, rate)))} USDC at the current SR rate.
+                  </p>
+                )}
                 {parsed > (quoteHuman ?? 0) && (
                   <p className="mt-1 text-[11px] text-muted-foreground leading-tight">
-                    The pool can fill {fmtTok(quoteHuman ?? 0)} of your {parsed} USDC budget right now;
+                    The pool can fill {fmtTok(quoteHuman ?? 0)} of your {parsed} {payToken} budget right now;
                     the rest stays in your wallet.
                   </p>
                 )}
@@ -528,9 +678,10 @@ const SrTradePanel = () => {
             </div>
           )}
 
-          {mode === 'buyPt' && quoteHuman !== null && quoteHuman > 0 && amountValid && (
+          {mode === 'buyPt' && quoteHuman !== null && quoteHuman > 0 && amountValid && (!paySr || rateReady) && (
             <p className="mt-2 text-xs text-muted-foreground">
-              +{fmtTok(quoteHuman - parsed)} USDC fixed return at maturity
+              +{fmtTok(quoteHuman - paidUsdcHuman)} USDC fixed return at maturity
+              {paySr && ` (your ${parsed} SR is worth ≈ ${fmtTok(paidUsdcHuman)} USDC today)`}
             </p>
           )}
 
@@ -543,6 +694,17 @@ const SrTradePanel = () => {
             </p>
           )}
         </div>
+
+        {/* How the funds actually move: through Blend (USDC) or straight to the market (SR), and
+            how many wallet signatures that takes. Animates while previewing, tracks the trade. */}
+        {/* Not on a matured series: the market is closed, so there is no route to show. */}
+        {!matured && (
+          <FundRoute
+            route={route}
+            progress={progress}
+            preview={amountValid && !quoting && !noFill && quote !== null && quote > 0n}
+          />
+        )}
 
         {overBalance && (
           <p className="text-xs text-destructive">That is more {payToken} than this wallet holds.</p>
@@ -635,8 +797,10 @@ const SrTradePanel = () => {
               {busy && ytStep
                 ? `Signature ${ytStep}…`
                 : mode === 'buyYt' && quoteHuman !== null && quoteHuman > 0
-                  ? `Buy ${fmtTok(ytFaceHuman)} YT for ${fmtTok(quoteHuman)} USDC`
-                  : `${side === 'buy' ? 'Buy' : 'Sell'} ${asset.toUpperCase()}`}
+                  ? `Buy ${fmtTok(ytFaceHuman)} YT for ${fmtTok(quoteHuman)} ${payToken}`
+                  : side === 'buy'
+                    ? `Buy ${asset.toUpperCase()} with ${payToken}`
+                    : `Sell ${asset.toUpperCase()} for ${getToken}`}
             </Button>
           )}
         </div>
