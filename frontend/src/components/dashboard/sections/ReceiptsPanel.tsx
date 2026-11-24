@@ -14,7 +14,10 @@ import { type Receipt } from '@/lib/vault';
 import { harvest, redeem, redeemRemaining } from '@/lib/v2adapters';
 import { formatUsd } from '@/lib/soroban';
 import { vaultLockCard, vaultRedeemCard } from '@/lib/shareCard';
-import { VAULT_DEPLOYED } from '@/lib/config';
+import { NETWORK_KEY, VAULT_DEPLOYED } from '@/lib/config';
+import { useSeries } from '@/context/SeriesContext';
+import { openWithdrawalFor, useWithdrawals } from '@/lib/withdrawJourney';
+import { RedeemToChain, ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
 
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
 
@@ -66,6 +69,12 @@ const ReceiptRow = ({
 }) => {
   const { run, busy } = useTxAction();
   const { share } = useShareCard();
+  const { activeSeries } = useSeries();
+  // Where the payout goes: the Stellar wallet (as before), or the user's wallet on another chain.
+  const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
+  const vault = activeSeries.contracts?.vault ?? '';
+  // A withdrawal already working on this receipt owns it: no second redeem may start.
+  const inFlight = openWithdrawalFor(useWithdrawals(NETWORK_KEY), receipt.receiptId, vault);
   const matured = now >= receipt.maturity;
   const coupon = receipt.payout - receipt.principal;
 
@@ -152,10 +161,15 @@ const ReceiptRow = ({
           )}
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {matured && !inFlight && phase !== 'redeemed' && (
+          <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy || phase === 'redeeming'} />
+        )}
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <Clock size={12} />
-          {phase === 'redeemed'
+          {inFlight
+            ? 'Withdrawal in progress'
+            : phase === 'redeemed'
             ? 'Redeemed'
             : isPartial
               ? 'Partly withdrawn'
@@ -174,9 +188,20 @@ const ReceiptRow = ({
         >
           <Share2 size={14} />
         </Button>
+        {matured && !inFlight && receiveOn !== 'stellar' && phase !== 'redeemed' ? (
+          <RedeemToChain
+            chainId={receiveOn}
+            receipt={receipt}
+            vault={vault}
+            vaultUsdc={activeSeries.contracts?.usdc ?? ''}
+            seriesId={activeSeries.id}
+            seriesName={activeSeries.name}
+            disabled={busy || !address || phase === 'redeeming'}
+          />
+        ) : (
         <Button
           size="sm"
-          disabled={busy || !matured || !address || phase === 'redeeming' || phase === 'redeemed'}
+          disabled={busy || !matured || !address || phase === 'redeeming' || phase === 'redeemed' || Boolean(inFlight)}
           onClick={handleRedeem}
           className="h-8 gap-1.5 text-xs font-semibold"
           title={redeemTitle}
@@ -196,6 +221,7 @@ const ReceiptRow = ({
                 ? 'Collect rest'
                 : 'Redeem'}
         </Button>
+        )}
       </div>
     </div>
   );
@@ -278,6 +304,8 @@ const ReceiptsPanel = () => {
         )}
       </CardHeader>
       <CardContent className="flex flex-1 flex-col space-y-2">
+        {/* Withdrawals to other chains: in progress, paused, or just finished. */}
+        <WithdrawList />
         {!VAULT_DEPLOYED ? (
           <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">
             The Fixed-Rate Vault isn&apos;t deployed yet.

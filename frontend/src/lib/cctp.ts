@@ -608,7 +608,7 @@ export const getAttestation = async (
     await sleep(5_000);
   }
   throw new Error(
-    'Attestation is still pending. Your burn is safe; keep the transaction hash to resume.',
+    'Attestation is still pending. Your burn is safe: resume it later from Recent transfers.',
   );
 };
 

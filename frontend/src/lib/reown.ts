@@ -19,6 +19,7 @@ import {
 } from '@reown/appkit/networks';
 
 import { NETWORK_KEY, REOWN_PROJECT_ID } from './config';
+import { APP_ORIGIN } from './site';
 
 /**
  * Reown AppKit — the EVM and Solana wallet connector used only for the CCTP bridge. The app's
@@ -43,8 +44,8 @@ if (isReownConfigured) {
     metadata: {
       name: 'Spield',
       description: 'Spield cross-chain bridge',
-      url: typeof window !== 'undefined' ? window.location.origin : 'https://spield.io',
-      icons: ['https://spield.io/favicon.ico'],
+      url: typeof window !== 'undefined' ? window.location.origin : APP_ORIGIN,
+      icons: [`${APP_ORIGIN}/favicon.ico`],
     },
     features: {
       analytics: false,

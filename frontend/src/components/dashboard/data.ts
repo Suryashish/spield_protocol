@@ -114,7 +114,7 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'Bridge',
     id: 'bridge',
     title: 'Bridge Assets',
-    subtitle: 'Bridge native USDC from supported EVM networks to Stellar via Circle CCTP V2.',
+    subtitle: 'Bridge native USDC from supported EVM networks and Solana to Stellar via Circle CCTP V2.',
     group: 'trade',
   },
   {

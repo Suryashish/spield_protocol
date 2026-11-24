@@ -607,7 +607,13 @@ export const vaultRedeemRemaining = async (receiptId: bigint): Promise<bigint> =
       (await readContract(SR_CONTRACTS.vault, 'redeem_remaining', [u64(receiptId)])) as string,
     );
   } catch {
-    return 0n;
+    // Older vault without `redeem_remaining`: an open receipt still owes its whole payout.
+    try {
+      const r = (await readContract(SR_CONTRACTS.vault, 'get_receipt', [u64(receiptId)])) as Record<string, unknown>;
+      return r?.open === true ? BigInt(String(r.payout)) - BigInt(String(r.collected ?? 0)) : 0n;
+    } catch {
+      return 0n;
+    }
   }
 };
 

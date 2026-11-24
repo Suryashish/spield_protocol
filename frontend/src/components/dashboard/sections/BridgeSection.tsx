@@ -10,6 +10,7 @@ import {
   ExternalLink,
   History,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   Wallet,
   X,
@@ -67,7 +68,9 @@ import {
   sendSolanaBurn,
   type SolanaWalletProvider,
 } from '@/lib/cctpSolana';
-import { NETWORK_KEY } from '@/lib/config';
+import { NETWORK_KEY, explorerTx, type NetworkKey } from '@/lib/config';
+import { receiveReadiness } from '@/lib/horizon';
+import { CCTP_USDC } from '@/lib/bridgeJourney';
 import { activeWallet, shortenAddress, signWithWallet } from '@/lib/stellar';
 import AmountField from './AmountField';
 import { NetworkIcon } from './networkIcons';
@@ -483,6 +486,7 @@ const BridgePanel = ({
       setFeeStatus('ready');
       setConfirmedMaxFee(addFeeBuffer(liveFee));
       const currentRecipient = await verifyConnectedRecipient();
+      await assertCanReceive(currentRecipient, bridgeEnvironment);
       setConfirmedRecipient(currentRecipient);
       setNotice('Review the exact Stellar recipient before creating the irreversible CCTP burn.');
       if (step === 'error' || step === 'complete') setStep('idle');
@@ -539,6 +543,7 @@ const BridgePanel = ({
       setFeeFetchedAt(Date.now());
       setFeeStatus('ready');
       await verifyConnectedRecipient(lockedRecipient);
+      await assertCanReceive(lockedRecipient, bridgeEnvironment);
 
       if (isSolanaSource(source)) {
         await reown.ensureSolanaNetwork();
@@ -1086,15 +1091,61 @@ const RecipientConfirmation = ({
   </DialogPrimitive.Root>
 );
 
+/**
+ * The Stellar mint fails for an account that does not exist or has no USDC trustline. Checked
+ * before the irreversible burn, so the user fixes it first instead of stranding a burn.
+ */
+const assertCanReceive = async (recipient: string, environment: NetworkKey) => {
+  const ready = await receiveReadiness(recipient, CCTP_USDC[environment]);
+  if (!ready.exists) throw new Error('Your Stellar account is not activated. Fund it with XLM before bridging.');
+  if (!ready.hasTrustline) throw new Error('Add a USDC trustline to your Stellar wallet before bridging, or the mint on Stellar will fail.');
+};
+
 const fmtTime = (ms: number): string => new Date(ms).toLocaleTimeString(undefined, {
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
 });
 
-const TransferRow = ({ transfer }: { transfer: BridgeTransfer }) => {
+const TransferRow = ({ transfer, onUpdate }: { transfer: BridgeTransfer; onUpdate: BridgeHistoryApi['update'] }) => {
   const transferConfig = getCctpConfig(transfer.environment);
   const source = transferConfig.sources.find((item) => item.short === transfer.sourceChainShort);
+  const stellarWallet = useWallet();
+  const [resuming, setResuming] = useState(false);
+  // A burn that never got its Stellar mint (tab closed, attestation slow, signature rejected) can
+  // always be finished: Circle's attestation is fetched again and the mint is signed by the
+  // recipient. A mint that already happened cannot happen twice (Circle's nonce), it only fails.
+  const canResume = !transfer.stellarHash && transfer.status !== 'complete' && transfer.environment === NETWORK_KEY && Boolean(source);
+  const resume = async () => {
+    if (!source) return;
+    if (stellarWallet.address !== transfer.recipient) {
+      stellarWallet.openWalletPicker();
+      onUpdate(transfer.hash, { error: `Connect the recipient wallet ${shortenAddress(transfer.recipient, 4, 4)} to finish this transfer.` });
+      return;
+    }
+    setResuming(true);
+    try {
+      onUpdate(transfer.hash, { status: 'attesting', error: null });
+      const attestation = await getAttestation(transferConfig, source, transfer.hash);
+      onUpdate(transfer.hash, { status: 'forwarding' });
+      const stellarHash = await mintAndForward({
+        config: transferConfig,
+        message: attestation.message,
+        attestation: attestation.attestation,
+        recipient: transfer.recipient,
+        signTransaction: signWithWallet,
+      });
+      onUpdate(transfer.hash, { status: 'complete', stellarHash, error: null });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not finish the transfer.';
+      onUpdate(transfer.hash, {
+        status: 'error',
+        error: `${message} If this transfer was already received on Stellar, the USDC is in your wallet.`,
+      });
+    } finally {
+      setResuming(false);
+    }
+  };
   return (
     <div className="flex items-start gap-3 well rounded-lg p-3.5">
       <div className="mt-0.5 shrink-0">
@@ -1125,15 +1176,20 @@ const TransferRow = ({ transfer }: { transfer: BridgeTransfer }) => {
         {source && (
           <a href={`${source.explorer}${transfer.hash}${source.explorerSuffix ?? ''}`} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground" title="View CCTP burn"><ExternalLink size={14} /></a>
         )}
+        {canResume && (
+          <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" disabled={resuming} onClick={() => void resume()} title="Fetch Circle's attestation again and finish the Stellar mint">
+            {resuming ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Resume
+          </Button>
+        )}
         {transfer.stellarHash && (
-          <a href={`${transfer.environment === 'testnet' ? 'https://stellar.expert/explorer/testnet/tx/' : 'https://stellar.expert/explorer/public/tx/'}${transfer.stellarHash}`} target="_blank" rel="noreferrer" className="text-brand-text hover:text-foreground" title="View Stellar transaction"><CheckCircle2 size={14} /></a>
+          <a href={transfer.environment === NETWORK_KEY ? explorerTx(transfer.stellarHash) : `${transfer.environment === 'testnet' ? 'https://stellar.expert/explorer/testnet/tx/' : 'https://stellar.expert/explorer/public/tx/'}${transfer.stellarHash}`} target="_blank" rel="noreferrer" className="text-brand-text hover:text-foreground" title="View Stellar transaction"><CheckCircle2 size={14} /></a>
         )}
       </div>
     </div>
   );
 };
 
-const TransferHistory = ({ transfers, onClear }: { transfers: BridgeTransfer[]; onClear: () => void }) => {
+const TransferHistory = ({ transfers, onClear, onUpdate }: { transfers: BridgeTransfer[]; onClear: () => void; onUpdate: BridgeHistoryApi['update'] }) => {
   if (transfers.length === 0) return null;
   return (
     <div className="panel rounded-xl p-5">
@@ -1144,7 +1200,7 @@ const TransferHistory = ({ transfers, onClear }: { transfers: BridgeTransfer[]; 
         </h3>
         <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={onClear}>Clear</Button>
       </div>
-      <div className="mt-4 space-y-2">{transfers.map((transfer) => <TransferRow key={transfer.hash} transfer={transfer} />)}</div>
+      <div className="mt-4 space-y-2">{transfers.map((transfer) => <TransferRow key={transfer.hash} transfer={transfer} onUpdate={onUpdate} />)}</div>
     </div>
   );
 };
@@ -1172,6 +1228,7 @@ const BridgeSection = () => {
           <TransferHistory
             transfers={activeTransfers}
             onClear={() => clear(NETWORK_KEY)}
+            onUpdate={update}
           />
         </div>
       </div>

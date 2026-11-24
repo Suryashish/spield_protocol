@@ -14,9 +14,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
-import AssetPicker, { type PickerOption } from '../ustry/AssetPicker';
 import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
+import { CrossChainBuy, MarketPayPicker, SellToChain, type MarketPay } from './MarketCrossChain';
+import { WithdrawList, type ReceiveOn } from './VaultWithdraw';
+import { JourneyList } from './BridgeJourney';
+import { withdrawChains } from '@/lib/withdrawJourney';
 import { blendTradeRoute } from '@/lib/blend-route';
+import { useSeries } from '@/context/SeriesContext';
 import { useWallet } from '@/context/WalletContext';
 import { useNav } from '@/context/NavContext';
 import { useTxAction } from '@/lib/useTxAction';
@@ -93,18 +97,12 @@ const SIDES: { id: Side; label: string; hint: Record<Asset, string> }[] = [
  *
  * USDC goes through the router (wrap or unwrap included). SR goes straight to the market: one
  * signature either way, no Blend supply or withdrawal, and a buy never touches the deposit cap.
+ *
+ * USDC can also live on another chain (Circle CCTP, `MarketCrossChain.tsx`): a buy can be paid
+ * from it (the "Pay with" chip lists those chains after the two Stellar assets), and a USDC sale
+ * can be received on it (the "Receive in" chip lists those chains after USDC and SR). Both run as resumable journeys.
  */
 type CashAsset = 'usdc' | 'sr';
-
-const PAY_OPTIONS: PickerOption<CashAsset>[] = [
-  { id: 'usdc', name: 'USDC', note: 'Wrapped into SR for you' },
-  { id: 'sr', name: 'SR', note: 'Straight to the market, one signature' },
-];
-
-const RECEIVE_OPTIONS: PickerOption<CashAsset>[] = [
-  { id: 'usdc', name: 'USDC', note: 'SR unwrapped for you' },
-  { id: 'sr', name: 'SR', note: 'Kept as SR, one signature' },
-];
 
 const modeOf = (side: Side, asset: Asset): Mode =>
   `${side}${asset === 'pt' ? 'Pt' : 'Yt'}` as Mode;
@@ -150,6 +148,10 @@ const SrTradePanel = () => {
   const [side, setSide] = useState<Side>('buy');
   const [asset, setAsset] = useState<Asset>('pt');
   const [cashAsset, setCashAsset] = useState<CashAsset>('usdc');
+  // USDC on another chain: the chain a buy is paid from (null = the Stellar wallet), and the chain
+  // a USDC sale is received on.
+  const [payChain, setPayChain] = useState<number | null>(null);
+  const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
   const [amount, setAmount] = useState('');
   /** The "how your funds move" strip: which signature is in flight, or how the last trade ended. */
   const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
@@ -195,7 +197,10 @@ const SrTradePanel = () => {
     return () => clearInterval(t);
   }, [refresh]);
 
-  const matured = isMatured(stats);
+  // The series' own expiry as well as the market's: if the market read fails, a matured series
+  // must still show as closed rather than live until the chain refuses.
+  const { isCurrentEnded } = useSeries();
+  const matured = isMatured(stats) || isCurrentEnded;
 
   const mode: Mode = modeOf(side, asset);
 
@@ -210,6 +215,18 @@ const SrTradePanel = () => {
     setProgress({ state: 'idle' });
   };
 
+  // One "Pay with" choice: USDC or SR in the Stellar wallet, or USDC on another chain (always USDC).
+  const onPay = (next: MarketPay) => {
+    if (typeof next === 'number') {
+      setCashAsset('usdc');
+      setPayChain(next);
+    } else {
+      setCashAsset(next);
+      setPayChain(null);
+    }
+    resetEntry();
+  };
+
   const parsed = Number(amount);
   const amountValid = amount !== '' && !Number.isNaN(parsed) && parsed > 0;
 
@@ -218,6 +235,14 @@ const SrTradePanel = () => {
   // SR on the pay side (a buy) or on the receive side (a sale).
   const paySr = buying && cashAsset === 'sr';
   const receiveSr = !buying && cashAsset === 'sr';
+  // Cross-chain: a buy paid with USDC from another chain, or a USDC sale received on another chain.
+  // A cross-chain buy is its own form (`CrossChainBuy`); a cross-chain sale keeps this form and
+  // swaps only the action button (`SellToChain`).
+  const crossBuy = buying && payChain !== null;
+  const crossSell = !buying && cashAsset === 'usdc' && receiveOn !== 'stellar';
+  const receiveChainName = typeof receiveOn === 'number'
+    ? (withdrawChains().find((s) => s.chainId === receiveOn)?.name ?? 'another chain')
+    : null;
   const payToken = buying ? cashToken : mode === 'sellYt' ? 'YT' : 'PT';
   const getToken = mode === 'buyPt' ? 'PT' : mode === 'buyYt' ? 'YT' : cashToken;
 
@@ -447,6 +472,16 @@ const SrTradePanel = () => {
   const noFill =
     amountValid && !quoting && (mode === 'buyYt' ? ytFace === 0n : quote === null || quote === 0n);
 
+  // The pay side's token chip: USDC or SR on Stellar, or USDC on another chain.
+  const payPicker = (
+    <MarketPayPicker
+      value={payChain ?? cashAsset}
+      onChange={onPay}
+      balances={{ usdc: portfolio?.usdc ?? null, sr: portfolio?.sr ?? null }}
+      disabled={busy || matured}
+    />
+  );
+
   return (
     <Card className="flex h-full flex-col">
       <CardHeader>
@@ -465,7 +500,11 @@ const SrTradePanel = () => {
                   it to take yield off the table.
                 </span>
                 <span className="block">
-                  {paySr
+                  {crossBuy
+                    ? `Paying with USDC on another chain: you send it from that chain, Circle brings it to your own Stellar wallet, then you sign on Stellar to receive it and buy${asset === 'yt' ? ' (wrap, then buy)' : ''}. If the price moves more than 2% against you on the way, nothing is bought until you decide.`
+                    : crossSell
+                    ? `Receiving on ${receiveChainName}: you sign on Stellar to sell${asset === 'yt' ? ' and unwrap' : ''} and send, Circle carries the USDC across, then you sign once on ${receiveChainName} to receive it.`
+                    : paySr
                     ? 'Paying with SR: one signature, straight to the market. No wrap and no Blend deposit is involved.'
                     : receiveSr
                       ? 'Receiving SR: one signature, straight from the market. No Blend withdrawal is involved; unwrap later in the SR Wrapper if you want USDC.'
@@ -577,6 +616,11 @@ const SrTradePanel = () => {
           </div>
         )}
 
+        {/* Paying with USDC on another chain is its own form: the amount is on that chain, and the
+            buy happens on Stellar once Circle has delivered it. */}
+        {crossBuy && payChain !== null ? (
+          <CrossChainBuy chainId={payChain} side={asset} picker={payPicker} />
+        ) : (<>
         <AmountField
           label={mode === 'buyYt' ? `You spend (${payToken} max budget)` : `You pay (${payToken})`}
           value={amount}
@@ -584,21 +628,7 @@ const SrTradePanel = () => {
           balance={String(payBalanceHuman)}
           onMax={() => setAmount(String(payBalanceHuman))}
           token={payToken}
-          tokenControl={
-            buying ? (
-              <AssetPicker<CashAsset>
-                label="Pay with"
-                value={cashAsset}
-                onChange={(next) => {
-                  setCashAsset(next);
-                  resetEntry();
-                }}
-                balances={{ usdc: portfolio?.usdc ?? null, sr: portfolio?.sr ?? null }}
-                options={PAY_OPTIONS}
-                disabled={busy || matured}
-              />
-            ) : undefined
-          }
+          tokenControl={buying ? payPicker : undefined}
         />
 
         <div className="flex justify-center">
@@ -624,16 +654,22 @@ const SrTradePanel = () => {
                 receiveDisplay
               )}
               {/* On a sale the payout asset is the user's choice, picked right where it lands. */}
+              {/* One choice, like the pay side: USDC or SR on Stellar, or USDC sent to another chain. */}
               {!buying && (
-                <AssetPicker<CashAsset>
-                  label="Receive in"
-                  value={cashAsset}
+                <MarketPayPicker
+                  direction="receive"
+                  value={receiveOn !== 'stellar' && cashAsset === 'usdc' ? receiveOn : cashAsset}
                   onChange={(next) => {
-                    setCashAsset(next);
+                    if (typeof next === 'number') {
+                      setCashAsset('usdc');
+                      setReceiveOn(next);
+                    } else {
+                      setCashAsset(next);
+                      setReceiveOn('stellar');
+                    }
                     resetEntry();
                   }}
                   balances={{ usdc: portfolio?.usdc ?? null, sr: portfolio?.sr ?? null }}
-                  options={RECEIVE_OPTIONS}
                   disabled={busy || matured}
                 />
               )}
@@ -643,6 +679,13 @@ const SrTradePanel = () => {
           {receiveSr && rateReady && quote !== null && quote > 0n && amountValid && (
             <p className="mt-2 text-xs text-muted-foreground">
               ≈ {fmtTok(fromBaseUnits(srToUsdc(quote, rate)))} USDC at the current SR rate.
+            </p>
+          )}
+
+          {crossSell && amountValid && quoteHuman !== null && quoteHuman > 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Paid on Stellar, then sent to your {receiveChainName} wallet by Circle, less its fee. You
+              see the exact amount before you confirm.
             </p>
           )}
 
@@ -697,8 +740,10 @@ const SrTradePanel = () => {
 
         {/* How the funds actually move: through Blend (USDC) or straight to the market (SR), and
             how many wallet signatures that takes. Animates while previewing, tracks the trade. */}
-        {/* Not on a matured series: the market is closed, so there is no route to show. */}
-        {!matured && (
+        {/* Not on a matured series: the market is closed, so there is no route to show. Not for a
+            sale to another chain either: the strip has no bridge leg, and the journey card below
+            shows every step of that one instead. */}
+        {!matured && !crossSell && (
           <FundRoute
             route={route}
             progress={progress}
@@ -736,7 +781,10 @@ const SrTradePanel = () => {
           </div>
         )}
 
-        {/* ── Slippage: the user's only protection between simulation and execution ───────────── */}
+        {/* ── Slippage: the user's only protection between simulation and execution ───────────────
+            A sale to another chain has its own fixed guard (1% floor per step, pause at 2% worse
+            than reviewed), stated in its confirm dialog, so this choice would not apply to it. */}
+        {!crossSell && (
         <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
             <span className="whitespace-nowrap">Max slippage</span>
@@ -762,6 +810,7 @@ const SrTradePanel = () => {
             ))}
           </div>
         </div>
+        )}
 
         {/* Actions */}
         <div className="mt-auto space-y-2">
@@ -775,6 +824,19 @@ const SrTradePanel = () => {
             <Button className="w-full" disabled variant="secondary">
               Switch your wallet network
             </Button>
+          ) : crossSell && typeof receiveOn === 'number' ? (
+            // Selling to another chain: the review, the confirm dialog and the journey live there.
+            <SellToChain
+              chainId={receiveOn}
+              side={asset}
+              amount={amountValid && !overBalance ? toBaseUnits(amount) : 0n}
+              disabled={busy || !amountValid || quoting || noFill || overBalance || matured}
+              onStarted={() => {
+                setAmount('');
+                setQuote(null);
+                void refresh();
+              }}
+            />
           ) : needsTrustline ? (
             <Button className="w-full" onClick={onTrustline} disabled={busy}>
               <ShieldCheck className="mr-2 h-4 w-4" aria-hidden />
@@ -804,6 +866,11 @@ const SrTradePanel = () => {
             </Button>
           )}
         </div>
+        </>)}
+
+        {/* Buys paid from, and sales sent to, other chains: in progress, paused, or just finished. */}
+        <JourneyList target={['buyPt', 'buyYt']} />
+        <WithdrawList source={['sellPt', 'sellYt']} />
       </CardContent>
     </Card>
   );

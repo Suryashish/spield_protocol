@@ -437,6 +437,11 @@ export const writeContract = async (
   method: string,
   args: xdr.ScVal[] = [],
   formatSimulationError?: (raw: string, method: string) => string,
+  /**
+   * Called with the transaction hash after the wallet signs and BEFORE it is sent. For flows that
+   * must never lose the hash of a transaction that may land (a CCTP burn can only be found by it).
+   */
+  onSigned?: (hash: string) => void,
 ): Promise<WriteResult> => {
   const selectedSeries = getActiveSeriesRevision();
   const contract = new Contract(contractId);
@@ -481,6 +486,7 @@ export const writeContract = async (
   if (signedHash.length !== requestedHash.length || signedHash.some((byte, index) => byte !== requestedHash[index])) {
     throw new Error('Wallet changed the requested transaction. Review and try again.');
   }
+  onSigned?.(signedHash.toString('hex'));
   const sent = await failoverWrite((srv) => srv.sendTransaction(signed));
   if (sent.status === 'ERROR') {
     throw new Error(`Submission failed: ${JSON.stringify(sent.errorResult)}`);

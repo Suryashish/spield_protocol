@@ -39,6 +39,7 @@ import LpPanel from '@/components/dashboard/sections/LpPanel';
 import LpStatsStrip from '@/components/dashboard/sections/LpStatsStrip';
 import LpPositionPanel from '@/components/dashboard/sections/LpPositionPanel';
 import BridgeSection from '@/components/dashboard/sections/BridgeSection';
+import { PendingJourneysBanner } from '@/components/dashboard/sections/BridgeJourney';
 import { navById, NAV_ITEMS } from '@/components/dashboard/data';
 
 import { useWallet } from '@/context/WalletContext';
@@ -430,6 +431,8 @@ const BlendDashboardPage = () => {
               <NetworkBanner />
               <PausedBanner />
               <ErrorBanner />
+              {/* A bridge-and-deposit in progress follows the user around until it is finished. */}
+              <PendingJourneysBanner section={nav.id} />
 
               {/* Dim the live data while it's stale so the numbers visibly read as "not current"
                   until a refresh succeeds — the dot/pill says why, the dim says "don't trust me". */}

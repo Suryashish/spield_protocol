@@ -15,6 +15,8 @@ import { deposit, quote } from '@/lib/v2adapters';
 import { fromBaseUnits, formatAmount } from '@/lib/soroban';
 import { vaultLockCard } from '@/lib/shareCard';
 import { NETWORK, VAULT_DEPLOYED } from '@/lib/config';
+import { CrossChainVaultDeposit, PayFromPicker, type PayFrom } from './VaultCrossChain';
+import { JourneyList } from './BridgeJourney';
 
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
 
@@ -44,6 +46,8 @@ const VaultPanel = () => {
   const [amount, setAmount] = useState('');
   const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
   const [quoting, setQuoting] = useState(false);
+  // Where the USDC comes from: the Stellar wallet, or another chain (bridged in by Circle CCTP).
+  const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
 
   const matured = isCurrentEnded || (vaultStats?.maturity !== undefined && (Date.now() / 1000) >= vaultStats.maturity);
 
@@ -118,9 +122,9 @@ const VaultPanel = () => {
     !VAULT_DEPLOYED ||
     busy ||
     connecting ||
-    matured ||
     noCapacity ||
-    (isConnected && (!onCorrectNetwork || paused || !amountValid || overBalance || overCapacity));
+    // A disconnected user can still connect on a matured vault; the deposit itself stays closed.
+    (isConnected && (matured || !onCorrectNetwork || paused || !amountValid || overBalance || overCapacity));
 
   const handleClick = async () => {
     if (!isConnected || !address) {
@@ -144,6 +148,8 @@ const VaultPanel = () => {
   };
 
   const setMax = () => setAmount(usdcBalance > 0 ? String(usdcBalance) : '');
+
+  const picker = <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />;
 
   const payout = liveQuote?.payout ?? 0n;
   const coupon = liveQuote?.coupon ?? 0n;
@@ -174,10 +180,12 @@ const VaultPanel = () => {
             </div>
           </div>
         )}
+        {payFrom === 'stellar' ? (<>
         {/* Deposit: USDC */}
         <AmountField
           label="Deposit"
           token="USDC"
+          tokenControl={picker}
           value={amount}
           onChange={setAmount}
           disabled={!VAULT_DEPLOYED}
@@ -266,6 +274,13 @@ const VaultPanel = () => {
           )}
           {cta}
         </Button>
+
+        </>) : (
+          <CrossChainVaultDeposit chainId={payFrom} picker={picker} />
+        )}
+
+        {/* Deposits from other chains: in progress, waiting for a decision, or just finished. */}
+        <JourneyList />
 
         {/* Cross-link: the vault hides PT/YT and gives a fixed payout. Point advanced users who
             want the raw tokens + variable yield (claim/redeem/trade themselves) to the Deposit door.

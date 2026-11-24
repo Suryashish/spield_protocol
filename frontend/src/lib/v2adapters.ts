@@ -577,7 +577,15 @@ export const redeemRemaining = async (receiptId: number): Promise<bigint> => {
       await readContract<unknown>(SR_CONTRACTS.vault, 'redeem_remaining', [u64(receiptId)]),
     );
   } catch {
-    return 0n;
+    // An older vault without `redeem_remaining` (e.g. testnet-series-2) never collects partially,
+    // so an open receipt still owes its whole payout. Never report 0 just because the method is
+    // missing: that would hide a redeemable receipt.
+    try {
+      const r = await readContract<Record<string, unknown>>(SR_CONTRACTS.vault, 'get_receipt', [u64(receiptId)]);
+      return r?.open === true ? toBig(r.payout) - toBig(r.collected ?? 0) : 0n;
+    } catch {
+      return 0n;
+    }
   }
 };
 

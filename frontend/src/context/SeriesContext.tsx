@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { YieldSource } from '@/lib/series';
+import { getDefaultSeriesId, type YieldSource } from '@/lib/series';
 
 import {
   getActiveSeries,
@@ -17,6 +17,7 @@ import {
   getSeriesForNetwork,
   getSeriesStatus,
   NETWORK_KEY,
+  IS_MAINNET_DEMO,
   type SeriesConfig,
 } from '@/lib/config';
 
@@ -96,7 +97,13 @@ export const SeriesProvider = ({ children }: { children: ReactNode }) => {
     const choices = getSeriesForNetwork(NETWORK_KEY).filter(s => s.source === source);
     let saved: string | null = null;
     try { saved = localStorage.getItem(`spield.series.${NETWORK_KEY}.${source}`); } catch { /* optional persistence */ }
-    const selected = choices.find(s => s.id === saved) ?? choices.find(s => s.expiry > Date.now()/1000) ?? choices[0];
+    // Saved choice first, then the network default (the live series with the most time left), never
+    // a throwaway series just because it is listed first.
+    const fallback = getDefaultSeriesId(NETWORK_KEY, IS_MAINNET_DEMO);
+    const selected = choices.find(s => s.id === saved)
+      ?? choices.find(s => s.id === fallback)
+      ?? choices.find(s => s.expiry > Date.now()/1000)
+      ?? choices[0];
     if (selected) selectSeries(selected.id);
   }, [selectSeries]);
 

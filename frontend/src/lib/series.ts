@@ -157,7 +157,7 @@ export const ALL_SERIES: SeriesConfig[] = [
     fixedAprPct: 3.0,
     depositCapUsdc: 160,
     ptCode: 'SPLDPT',
-    description: 'Current live 15-day series on Stellar mainnet backed by Blend FixedV2 and Circle USDC.',
+    description: '15-day mainnet series backed by Blend FixedV2 and Circle USDC. Matured Oct 26, 2026: PT and vault receipts redeem at par.',
     contracts: {
       sr: 'CDTAPBUE2JWXT4F3PTAFQRYTLC6IF4K736ISGIFNLJQBC7AWAHPU6HWM',
       strategy: 'CDD2HYLUHT2HWI2L2ZMYM4NYPFDZMYDDMYH2V6ZOE32G6KFZMQKKKA24',
@@ -221,6 +221,31 @@ export const ALL_SERIES: SeriesConfig[] = [
 
   // ── Testnet Series ────────────────────────────────────────────────────────
   {
+    // Deployed 2026-11-24 for a quick full-lifecycle test. Record: contract/spield/scripts/deploy_sr_testnet_10m.state
+    source: 'blend',
+    id: 'testnet-10min',
+    name: 'Testnet 10-Min',
+    durationLabel: '10 Minutes',
+    network: 'testnet',
+    expiry: 1795538384, // 2026-11-24 16:39:44 UTC
+    maturityDate: 'Nov 24, 2026',
+    fixedAprPct: 3.0,
+    depositCapUsdc: 500,
+    ptCode: 'SPLD10M',
+    description: 'Throwaway 10-minute Stellar Testnet series against the Blend TestnetV2 pool, for walking a full deposit, maturity and redeem cycle quickly.',
+    contracts: {
+      sr: 'CCQ7HABRR6DV5RQAG76AY6ZVXZG3DAPK37UK5VL5I7KONT2MNYGLXEZT',
+      strategy: 'CB46SJUM5TWSXL3YAGQ5R6PAVHESYRAFZH5VUVSBP2LNOJUOQHJQFWG5',
+      yieldEngine: 'CBOOZ5BFDWDFYHLKJNS6XFJD33GJN6SGQL4XF26723VDLAGHFORMHWBD',
+      market: 'CCTEBXQZRLQAMQ7TVLL3IZAVMXMYSDIQUFAFOCTKPGT4VXHQURNAJCRR',
+      vault: 'CBCNQ6HFTNK2Y7UZT73G2NNVROXI2LAU7EYSQXOZEKOXCBLZWHMFKP3P',
+      router: 'CAU3QPTRPJ7RK7CMYYUL2GXL46K5AN6OLGZYGAC5AV2PEWGOZR5VM6LZ',
+      pt: 'CAOBFQ67V6QD2GL47K5GOMW7C25Z5RSYGSLFPY76HMRFVYGH4X3SZQSL',
+      ptAsset: 'SPLD10M:GAERQZAD7IMV7BI3E6FZDB4JFUWC4WIXD6DPHHBKGD4OTAVSS5MCCGUT',
+      usdc: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
+    },
+  },
+  {
     // Deployed 2026-11-24. Record: contract/spield/scripts/deploy_sr_testnet_blend2d.state
     source: 'blend',
     id: 'testnet-series-3',
@@ -249,12 +274,12 @@ export const ALL_SERIES: SeriesConfig[] = [
     source: 'blend',
     id: 'testnet-series-2',
     name: 'Testnet Series 2',
-    durationLabel: '30 Days',
+    durationLabel: '90 Days',
     network: 'testnet',
     expiry: 1795384166, // 2026-11-22 21:49:26 UTC
     maturityDate: 'Nov 22, 2026',
-    fixedAprPct: 3.0,
-    depositCapUsdc: 50,
+    fixedAprPct: 5.0,
+    depositCapUsdc: 100,
     ptCode: 'SPLDPT5',
     description: 'Stellar Testnet Series 2 against Blend TestnetV2 pool.',
     contracts: {
@@ -278,7 +303,7 @@ export const ALL_SERIES: SeriesConfig[] = [
     expiry: 1790696291, // 2026-09-29 15:38:11 UTC
     maturityDate: 'Sep 29, 2026',
     fixedAprPct: 3.0,
-    depositCapUsdc: 50,
+    depositCapUsdc: 200,
     ptCode: 'SPLDPT7',
     description: 'Stellar Testnet Series 1. Matured on Sep 29, 2026. PT & Vault receipts redeemable at par.',
     contracts: {
@@ -330,6 +355,12 @@ export const getDefaultSeriesId = (network: NetworkKey, isDemo: boolean = false)
     if (isDemo) return 'mainnet-demo';
     return 'mainnet-series-2';
   }
-  return 'testnet-series-3';
+  // Testnet: the live Blend series with the most time left, so a newly registered series takes
+  // over by itself and nobody lands on an ended one while a live one exists.
+  const now = Math.floor(Date.now() / 1000);
+  const live = ALL_SERIES
+    .filter((s) => s.network === 'testnet' && s.source === 'blend' && s.expiry > now)
+    .sort((a, b) => b.expiry - a.expiry)[0];
+  return live?.id ?? 'testnet-series-3';
 };
 

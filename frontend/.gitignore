@@ -11,8 +11,8 @@ node_modules
 dist
 dist-ssr
 # `*.local` covers .env.local / .env.*.local (personal env overrides).
-# The tracked .env / .env.production hold only PUBLIC on-chain addresses + the
-# network selector, so they are intentionally committed (not secrets).
+# `.env` itself is ignored (repo root .gitignore). The tracked .env.testnet / .env.mainnet hold
+# only the network selector for `--mode testnet|mainnet` builds, so they are committed.
 *.local
 
 # Editor directories and files

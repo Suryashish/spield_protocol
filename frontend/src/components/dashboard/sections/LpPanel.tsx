@@ -6,6 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
+import { PayFromPicker, type PayFrom } from './VaultCrossChain';
+import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
+import { CrossChainAddLiquidity, RemoveToChain } from './LpCrossChain';
+import { JourneyList } from './BridgeJourney';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
 import { useSeries } from '@/context/SeriesContext';
@@ -37,6 +41,12 @@ const LpPanel = () => {
   const [mode, setMode] = useState<Mode>(() => matured ? 'remove' : 'add');
   const [ptAmount, setPtAmount] = useState('');
   const [removePct, setRemovePct] = useState(100);
+  // Where the USDC side comes from (add) and where the proceeds go (remove): Stellar, or the
+  // user's own wallet on another chain through Circle CCTP.
+  const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
+  const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
+  const crossAdd = mode === 'add' && payFrom !== 'stellar';
+  const crossRemove = mode === 'remove' && receiveOn !== 'stellar';
 
   useEffect(() => {
     if (matured) setMode('remove');
@@ -62,6 +72,9 @@ const LpPanel = () => {
   const sharesHuman = lpPosition ? fromBaseUnits(lpPosition.shares) : 0;
   const hasShares = sharesHuman > 0;
   const removeShares = hasShares ? (sharesHuman * removePct) / 100 : 0;
+  // Exact units for the cross-chain removal (no float round trip): all of it at 100%.
+  const removeUnits = lpPosition && hasShares ? (lpPosition.shares * BigInt(removePct)) / 100n : 0n;
+  const ptUnits = ptValid ? toBaseUnits(ptAmount) : 0n;
 
   const cta = useMemo(() => {
     if (!MARKET_DEPLOYED) return 'Market not deployed';
@@ -195,15 +208,27 @@ const LpPanel = () => {
               invalid={overPt}
             />
 
-            {/* USDC mirrored at the pool ratio */}
-            <AmountField
-              label="USDC required"
-              token="USDC"
-              value={ptValid ? usdcNeeded.toLocaleString(undefined, { maximumFractionDigits: 6 }) : ''}
-              balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
-              hint={`Pool ratio ${ratio.toFixed(4)} USDC / PT`}
-              invalid={overUsdc}
-            />
+            {/* USDC mirrored at the pool ratio: from Stellar, or from another chain. */}
+            {crossAdd ? (
+              <CrossChainAddLiquidity
+                chainId={payFrom as number}
+                ptUnits={matured || overPt ? 0n : ptUnits}
+                ptHeld={balances.pt}
+                picker={<PayFromPicker value={payFrom} onChange={setPayFrom} disabled={busy} />}
+              />
+            ) : (
+              <AmountField
+                label="USDC required"
+                value={ptValid ? usdcNeeded.toLocaleString(undefined, { maximumFractionDigits: 6 }) : ''}
+                balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
+                hint={`Pool ratio ${ratio.toFixed(4)} USDC / PT`}
+                invalid={overUsdc}
+                tokenControl={MARKET_DEPLOYED && !matured
+                  ? <PayFromPicker value={payFrom} onChange={setPayFrom} disabled={busy} />
+                  : undefined}
+                token={MARKET_DEPLOYED && !matured ? undefined : 'USDC'}
+              />
+            )}
           </>
         ) : (
           <>
@@ -251,11 +276,13 @@ const LpPanel = () => {
             </div>
             {hasShares && (
               <div className="space-y-1.5 well rounded-lg p-3">
-                <div className="flex justify-between text-[12.5px]">
+                <div className="flex items-center justify-between gap-2 text-[12.5px]">
                   <span className="text-muted-foreground">You receive (est.)</span>
-                  <span className="text-foreground">
+                  <span className="flex items-center gap-2 text-foreground">
                     {formatAmount(BigInt(Math.round((Number(lpPosition!.ptClaim) * removePct) / 100)))} PT +{' '}
                     {formatUsd(BigInt(Math.round((Number(lpPosition!.usdcClaim) * removePct) / 100)))}
+                    {/* Remove: keep it on Stellar, or receive it as USDC on another chain. */}
+                    <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />
                   </span>
                 </div>
               </div>
@@ -270,18 +297,30 @@ const LpPanel = () => {
           </div>
         )}
 
-        <Button
-          onClick={handleClick}
-          disabled={disabled}
-          className="h-11 w-full text-[14px] font-medium"
-        >
-          {busy || connecting ? (
-            <Loader2 size={15} className="animate-spin" />
-          ) : !isConnected ? (
-            <Wallet size={15} />
-          ) : null}
-          {cta}
-        </Button>
+        {crossAdd ? null : crossRemove && isConnected && onCorrectNetwork && !needsTrustlines ? (
+          <RemoveToChain
+            chainId={receiveOn as number}
+            shares={removeUnits}
+            disabled={busy || !hasShares || removePct <= 0}
+            onStarted={() => setRemovePct(100)}
+          />
+        ) : (
+          <Button
+            onClick={handleClick}
+            disabled={disabled}
+            className="h-11 w-full text-[14px] font-medium"
+          >
+            {busy || connecting ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : !isConnected ? (
+              <Wallet size={15} />
+            ) : null}
+            {cta}
+          </Button>
+        )}
+
+        <JourneyList target="lp" />
+        <WithdrawList source="lp" />
       </CardContent>
     </Card>
   );

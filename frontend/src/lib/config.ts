@@ -391,7 +391,7 @@ export const DECIMALS = 7;
 export const MIN_MINT_BASE_UNITS = 2n;
 
 /** Waitlist API URL (same for both networks unless overridden). */
-export const BACKEND_URL = env('VITE_BACKEND_URL', 'http://api.spield.live');
+export const BACKEND_URL = env('VITE_BACKEND_URL', 'https://api.spield.live');
 
 /**
  * WalletConnect / Reown Cloud project id for the optional EVM wallet modal used by

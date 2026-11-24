@@ -6,6 +6,10 @@ import { cn } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from './AmountField';
+import { PayFromPicker, type PayFrom } from './VaultCrossChain';
+import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
+import { CrossChainMint, RedeemPyToChain } from './DepositCrossChain';
+import { JourneyList } from './BridgeJourney';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
 import { useSeries } from '@/context/SeriesContext';
@@ -56,6 +60,10 @@ const DepositPanel = () => {
   const { run, runSteps, busy } = useTxAction();
   const [mode, setMode] = useState<Mode>(() => isCurrentEnded ? 'redeem' : 'deposit');
   const [amount, setAmount] = useState('');
+  // Where the deposit's USDC comes from, and where a redemption's USDC goes: Stellar, or the
+  // user's own wallet on another chain through Circle CCTP.
+  const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
+  const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
 
   const usdcBalance = fromBaseUnits(balances.usdc);
   const parsed = Number(amount);
@@ -90,6 +98,14 @@ const DepositPanel = () => {
   // it is a hook-bearing contract rather than a classic asset, which is what lets it settle
   // interest on transfer at all.
   const needsTrustlines = isConnected && onCorrectNetwork && !trustlines.ready;
+
+  // Cross-chain: a deposit paid from another chain (only while minting is open), or a redemption
+  // received on another chain. Both replace the Stellar-only controls they stand in for.
+  const crossMint = mode === 'deposit' && !matured && payFrom !== 'stellar';
+  const crossRedeem = mode === 'redeem' && receiveOn !== 'stellar';
+  // Exact units for the cross-chain redemption, capped as above (PT after maturity, else PT and YT).
+  const redeemUnits = mode === 'redeem' && amountValid && !overBalance ? toBaseUnits(amount) : 0n;
+  const redeemUnitsCapped = redeemUnits > redeemCapUnits ? 0n : redeemUnits;
 
   const cta = useMemo(() => {
     if (!isConnected) return 'Connect Wallet';
@@ -238,11 +254,21 @@ const DepositPanel = () => {
           </div>
         )}
 
+        {crossMint ? (
+          // Pay with USDC on another chain: bridged in by Circle, then wrapped and minted on Stellar.
+          <CrossChainMint
+            chainId={payFrom as number}
+            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
+          />
+        ) : (<>
         {/* Pay */}
         {mode === 'deposit' ? (
           <AmountField
             label="Deposit"
-            token="USDC"
+            token={matured ? 'USDC' : undefined}
+            tokenControl={matured
+              ? undefined
+              : <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
             value={amount}
             onChange={setAmount}
             balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
@@ -280,7 +306,13 @@ const DepositPanel = () => {
             <AmountField label="You receive" token="YT" value={amountValid ? parsed.toLocaleString() : ''} />
           </div>
         ) : (
-          <AmountField label="You receive" token="USDC" value={amountValid ? parsed.toLocaleString() : ''} />
+          <AmountField
+            label="You receive (USDC)"
+            value={amountValid ? parsed.toLocaleString() : ''}
+            // Redeem: into the Stellar wallet, or sent to the user's wallet on another chain.
+            tokenControl={<ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />}
+            hint={crossRedeem ? "Before Circle's fee: the exact amount is shown before you confirm" : undefined}
+          />
         )}
 
         {/* Summary: only what the fields above do not already say. */}
@@ -297,6 +329,7 @@ const DepositPanel = () => {
             </div>
           )}
         </div>
+        </>)}
 
         {/* The one thing about this call a user cannot guess: before maturity the same button needs
             BOTH legs. Say it rather than letting them find out from a reverted transaction. */}
@@ -321,7 +354,7 @@ const DepositPanel = () => {
           </div>
         )}
 
-        {needsTrustlines && (
+        {needsTrustlines && !crossMint && (
           <div className="space-y-2 rounded-xl border border-brand/25 bg-primary/[0.07] p-4 text-xs">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <ShieldCheck size={15} className="shrink-0 text-brand-text" />
@@ -338,20 +371,30 @@ const DepositPanel = () => {
           </div>
         )}
 
-        <Button
-          onClick={handleClick}
-          disabled={disabled}
-          className="h-11 w-full text-[14px] font-medium"
-        >
-          {busy || connecting ? (
-            <Loader2 size={15} className="animate-spin" />
-          ) : !isConnected ? (
-            <Wallet size={15} />
-          ) : needsTrustlines ? (
-            <ShieldCheck size={15} />
-          ) : null}
-          {cta}
-        </Button>
+        {crossMint ? null : crossRedeem && isConnected && onCorrectNetwork ? (
+          <RedeemPyToChain
+            chainId={receiveOn as number}
+            amount={redeemUnitsCapped}
+            matured={matured}
+            disabled={busy || !amountValid || overBalance || redeemUnitsCapped <= 0n}
+            onStarted={() => setAmount('')}
+          />
+        ) : (
+          <Button
+            onClick={handleClick}
+            disabled={disabled}
+            className="h-11 w-full text-[14px] font-medium"
+          >
+            {busy || connecting ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : !isConnected ? (
+              <Wallet size={15} />
+            ) : needsTrustlines ? (
+              <ShieldCheck size={15} />
+            ) : null}
+            {cta}
+          </Button>
+        )}
 
         {/* Cross-link: this is the raw PT/YT door. Point users wanting a fixed return to the
             Fixed Vault, which does this same mint under the hood and hands back a fixed payout. */}
@@ -396,6 +439,10 @@ const DepositPanel = () => {
             </span>
           </button>
         )}
+
+        {/* Deposits from, and redemptions to, other chains: in progress, paused, or just finished. */}
+        <JourneyList target="mint" />
+        <WithdrawList source="redeemPy" />
       </CardContent>
     </Card>
   );

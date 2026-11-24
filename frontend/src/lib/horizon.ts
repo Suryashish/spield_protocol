@@ -87,3 +87,137 @@ export const setupSrPtTrustline = async (
   const result = await horizon.submitTransaction(signed as Parameters<typeof horizon.submitTransaction>[0]);
   return { hash: result.hash };
 };
+
+/**
+ * Whether a Stellar account can receive a bridged asset and pay for what follows: it exists, trusts
+ * `CODE:ISSUER`, and has XLM above its reserve for the Soroban fees of the next steps.
+ *
+ * `spendableXlm` subtracts the base reserve (2 + subentries, half an XLM each) from the balance,
+ * which is what Stellar will refuse to let the account spend below.
+ */
+export type ReceiveReadiness = {
+  exists: boolean;
+  hasTrustline: boolean;
+  spendableXlm: number;
+};
+
+export const receiveReadiness = async (
+  address: string,
+  asset: { code: string; issuer: string },
+): Promise<ReceiveReadiness> => {
+  let account: Awaited<ReturnType<typeof horizon.loadAccount>>;
+  try {
+    account = await horizon.loadAccount(address);
+  } catch (e) {
+    // Only a 404 means "no account"; anything else is a failed read and must not pass as one.
+    if ((e as { response?: { status?: number } })?.response?.status === 404) {
+      return { exists: false, hasTrustline: false, spendableXlm: 0 };
+    }
+    throw e;
+  }
+  const hasTrustline = account.balances.some(
+    (b) => 'asset_code' in b && b.asset_code === asset.code && 'asset_issuer' in b && b.asset_issuer === asset.issuer,
+  );
+  const native = account.balances.find((b) => b.asset_type === 'native');
+  const reserve = (2 + Number(account.subentry_count ?? 0)) * 0.5;
+  const spendableXlm = Math.max(0, Number(native?.balance ?? 0) - reserve);
+  return { exists: true, hasTrustline, spendableXlm };
+};
+
+/** Add a trustline to `CODE:ISSUER` for `address`. Returns `null` when it already exists. */
+export const addAssetTrustline = async (
+  address: string,
+  asset: { code: string; issuer: string },
+): Promise<{ hash: string } | null> => {
+  const account = await horizon.loadAccount(address);
+  const already = account.balances.some(
+    (b) => 'asset_code' in b && b.asset_code === asset.code && 'asset_issuer' in b && b.asset_issuer === asset.issuer,
+  );
+  if (already) return null;
+  const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK.passphrase })
+    .addOperation(Operation.changeTrust({ asset: new Asset(asset.code, asset.issuer) }))
+    .setTimeout(120)
+    .build();
+  const { signedTxXdr, error } = await signWithWallet(tx.toXDR(), {
+    networkPassphrase: NETWORK.passphrase,
+    address,
+  });
+  if (error) throw new Error(error.message || 'The trustline was rejected in the wallet.');
+  const signed = TransactionBuilder.fromXDR(signedTxXdr, NETWORK.passphrase);
+  const result = await horizon.submitTransaction(signed as Parameters<typeof horizon.submitTransaction>[0]);
+  return { hash: result.hash };
+};
+
+/** 7-decimal base units ⇄ Horizon's decimal strings, without floating point. */
+const toAmount = (units: bigint): string => {
+  const whole = units / 10_000_000n;
+  const frac = (units % 10_000_000n).toString().padStart(7, '0');
+  return `${whole}.${frac}`;
+};
+const fromAmount = (amount: string): bigint => {
+  const [whole, frac = ''] = amount.split('.');
+  return BigInt(whole || '0') * 10_000_000n + BigInt((frac + '0000000').slice(0, 7));
+};
+
+/**
+ * The best DIRECT Stellar-exchange route (order book or pool, no intermediate asset) for selling
+ * exactly `amount` (7-decimal) of `from` for `to`: what it would deliver, and the (empty) path.
+ * Null when there is none.
+ *
+ * Direct only, on purpose: this converts one USDC into another, and a hop through XLM or anything
+ * else only adds slippage and depends on unrelated pools being sanely priced (on testnet some are
+ * wildly off, which made a multi-hop route quote 3x the input).
+ */
+export const quoteStrictSend = async (
+  from: { code: string; issuer: string },
+  to: { code: string; issuer: string },
+  amount: bigint,
+): Promise<{ output: bigint; path: Asset[] } | null> => {
+  const src = new Asset(from.code, from.issuer);
+  const dst = new Asset(to.code, to.issuer);
+  const res = await horizon.strictSendPaths(src, toAmount(amount), [dst]).call();
+  const routes = res.records
+    .filter((r) =>
+      r.destination_asset_code === to.code &&
+      r.destination_asset_issuer === to.issuer &&
+      fromAmount(r.source_amount) === amount &&
+      r.path.length === 0,
+    )
+    .map((r) => ({
+      output: fromAmount(r.destination_amount),
+      path: r.path.map((p) => (p.asset_type === 'native' ? Asset.native() : new Asset(p.asset_code!, p.asset_issuer!))),
+    }))
+    .sort((a, b) => (a.output > b.output ? -1 : a.output < b.output ? 1 : 0));
+  return routes[0] ?? null;
+};
+
+/**
+ * Sell exactly `amount` of `from` for at least `minOut` of `to`, into the same wallet, through
+ * `path`. The network rejects the whole swap if it would deliver less than `minOut`.
+ */
+export const swapStrictSend = async (
+  wallet: string,
+  from: { code: string; issuer: string },
+  to: { code: string; issuer: string },
+  amount: bigint,
+  minOut: bigint,
+  path: Asset[],
+): Promise<string> => {
+  const account = await horizon.loadAccount(wallet);
+  const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK.passphrase })
+    .addOperation(Operation.pathPaymentStrictSend({
+      sendAsset: new Asset(from.code, from.issuer),
+      sendAmount: toAmount(amount),
+      destination: wallet,
+      destAsset: new Asset(to.code, to.issuer),
+      destMin: toAmount(minOut),
+      path,
+    }))
+    .setTimeout(120)
+    .build();
+  const { signedTxXdr, error } = await signWithWallet(tx.toXDR(), { networkPassphrase: NETWORK.passphrase, address: wallet });
+  if (error) throw new Error(error.message || 'The swap was rejected in the wallet.');
+  const signed = TransactionBuilder.fromXDR(signedTxXdr, NETWORK.passphrase);
+  const result = await horizon.submitTransaction(signed as Parameters<typeof horizon.submitTransaction>[0]);
+  return result.hash;
+};

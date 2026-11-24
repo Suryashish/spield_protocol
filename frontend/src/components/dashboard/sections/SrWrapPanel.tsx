@@ -6,6 +6,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
+import { PayFromPicker, type PayFrom } from './VaultCrossChain';
+import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
+import { CrossChainWrap, UnwrapToChain } from './SrCrossChain';
+import { JourneyList } from './BridgeJourney';
 import { useWallet } from '@/context/WalletContext';
 import { useTxAction } from '@/lib/useTxAction';
 import { fromBaseUnits, toBaseUnits, formatAmount } from '@/lib/soroban';
@@ -51,6 +55,9 @@ const SrWrapPanel = () => {
 
   const [mode, setMode] = useState<'wrap' | 'unwrap'>('wrap');
   const [amount, setAmount] = useState('');
+  // Wrap: where the USDC comes from. Unwrap: where the USDC goes. Stellar unless the user picks a chain.
+  const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
+  const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
   const [rate, setRate] = useState<bigint>(10n ** 12n);
   const [portfolio, setPortfolio] = useState<SrPortfolio | null>(null);
   /**
@@ -173,12 +180,22 @@ const SrWrapPanel = () => {
           ))}
         </div>
 
+        {mode === 'wrap' && payFrom !== 'stellar' ? (
+          <CrossChainWrap
+            chainId={payFrom}
+            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
+          />
+        ) : (<>
         <AmountField
           label={`You pay (${mode === 'wrap' ? 'USDC' : 'SR'})`}
           value={amount}
           onChange={setAmount}
           balance={String(inBalanceHuman)}
           onMax={() => setAmount(String(inBalanceHuman))}
+          token={mode === 'wrap' ? undefined : 'SR'}
+          tokenControl={mode === 'wrap'
+            ? <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />
+            : undefined}
         />
 
         <div className="flex justify-center">
@@ -190,8 +207,12 @@ const SrWrapPanel = () => {
             <span className="text-muted-foreground">
               You receive ({mode === 'wrap' ? 'SR' : 'USDC'})
             </span>
-            <span className="font-medium tabular-nums">
+            <span className="flex items-center gap-2 font-medium tabular-nums">
               {amountValid ? fmtTok(fromBaseUnits(preview)) : '—'}
+              {/* Unwrap: the USDC can land on Stellar or on the user's wallet on another chain. */}
+              {mode === 'unwrap' && (
+                <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />
+              )}
             </span>
           </div>
           {crunched && (
@@ -231,6 +252,14 @@ const SrWrapPanel = () => {
             <Button className="w-full" disabled variant="secondary">
               Switch your wallet network
             </Button>
+          ) : mode === 'unwrap' && receiveOn !== 'stellar' ? (
+            <UnwrapToChain
+              chainId={receiveOn}
+              shares={amountValid && !overBalance ? units : 0n}
+              maxRedeemable={maxRedeemable}
+              disabled={busy || !amountValid || overBalance}
+              onStarted={() => setAmount('')}
+            />
           ) : (
             <Button
               className="w-full"
@@ -242,6 +271,11 @@ const SrWrapPanel = () => {
             </Button>
           )}
         </div>
+        </>)}
+
+        {/* Wraps from, and unwraps to, other chains: in progress, paused, or just finished. */}
+        <JourneyList target="sr" />
+        <WithdrawList source="sr" />
       </CardContent>
     </Card>
   );
