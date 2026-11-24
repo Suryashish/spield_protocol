@@ -221,6 +221,31 @@ export const ALL_SERIES: SeriesConfig[] = [
 
   // ── Testnet Series ────────────────────────────────────────────────────────
   {
+    // Deployed 2026-11-24. Record: contract/spield/scripts/deploy_sr_testnet_blend2d.state
+    source: 'blend',
+    id: 'testnet-series-3',
+    name: 'Testnet Series 3',
+    durationLabel: '2 Days',
+    network: 'testnet',
+    expiry: 1795687988, // 2026-11-26 10:13:08 UTC
+    maturityDate: 'Nov 26, 2026',
+    fixedAprPct: 3.0,
+    depositCapUsdc: 500,
+    ptCode: 'SPLDB2D',
+    description: 'Short 2-day Stellar Testnet series against the Blend TestnetV2 pool, for walking a full deposit, maturity and redeem cycle.',
+    contracts: {
+      sr: 'CAFX7CYIXK2H5D5V4OBNPWEVGPR4EAPSUDBG23EABTWSTWKN73TMDTHQ',
+      strategy: 'CCI3WDY6M3Y7UCKQEESEIFVWWD3LVEEAW2PLPH2CMUDZQIL4XZQDSU34',
+      yieldEngine: 'CAHBB37TRRDAVWVL5FJZUODV7UAJRMS5W4XJAAJSH7DLJHYNX5XAMERP',
+      market: 'CDCGOQWMD23CDL4XUEKYQRJONAMRO6UJTWFTOXHBBYYKWXUJI7NE7YPC',
+      vault: 'CCTFFRVQKCHG2P62DKJMVDJ57PINHQA4ZK2H3AOJDWOXX3WA7NB5JPEQ',
+      router: 'CAYS7LWTHNM7SWVOI2AB2SC75T2EPI3CXO56R3R3PVNJSZJDMMZUT32Q',
+      pt: 'CBNAINQ2PCBPLIGSOIJXPHEJTDEHNWR5VQ5TD2FTHKL3UCPEXMDMLOR2',
+      ptAsset: 'SPLDB2D:GCOUY56V4RJH5XD77VDSGB4VVTYO7NDYPVH2T4UGR2D6V4VEBYGD3A6O',
+      usdc: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
+    },
+  },
+  {
     source: 'blend',
     id: 'testnet-series-2',
     name: 'Testnet Series 2',
@@ -305,6 +330,6 @@ export const getDefaultSeriesId = (network: NetworkKey, isDemo: boolean = false)
     if (isDemo) return 'mainnet-demo';
     return 'mainnet-series-2';
   }
-  return 'testnet-series-2';
+  return 'testnet-series-3';
 };
 
