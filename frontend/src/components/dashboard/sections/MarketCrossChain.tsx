@@ -253,7 +253,7 @@ export const CrossChainBuy = ({
   const src = useCctpSource(chainId);
   const stellar = useWallet();
   const { activeSeries } = useSeries();
-  const { trustlines, refresh: refreshProtocol } = useProtocol();
+  const { trustlines, trustlinesKnown, refresh: refreshProtocol } = useProtocol();
   const toast = useToast();
   const [nowSecs] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -298,7 +298,7 @@ export const CrossChainBuy = ({
   const needsTrustline = readiness?.exists === true && (!readiness.hasTrustline || (Boolean(conversion) && vaultTrust === false));
   // PT is a classic asset: the wallet must trust it before the router can deliver any. YT is a
   // contract token and needs nothing.
-  const needsPt = side === 'pt' && stellar.isConnected && stellar.onCorrectNetwork && !trustlines.ready;
+  const needsPt = side === 'pt' && stellar.isConnected && stellar.onCorrectNetwork && trustlinesKnown && !trustlines.ready;
   const readinessIssue = !readiness
     ? null
     : !readiness.exists

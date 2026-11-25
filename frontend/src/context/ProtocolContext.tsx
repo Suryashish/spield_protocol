@@ -53,6 +53,12 @@ type ProtocolContextValue = {
   balances: Balances;
   /** Whether the connected wallet has the PT/YT trustlines needed to deposit. */
   trustlines: TrustlineStatus;
+  /** True once `trustlines` holds a real answer for this wallet and series (false while the first
+   *  read is in flight or has failed) — so "Enable PT" is never shown for a read not made yet. */
+  trustlinesKnown: boolean;
+  /** True once `receipts` holds a real answer for this wallet and series (same reason, for
+   *  "No receipts yet"). */
+  receiptsKnown: boolean;
   /** Protocol-wide solvency snapshot. */
   solvency: Solvency | null;
   /** PT maturity, unix seconds (protocol-wide). */
@@ -96,6 +102,9 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
   const [positions, setPositions] = useState<PositionValue[]>([]);
   const [balances, setBalances] = useState<Balances>(EMPTY_BALANCES);
   const [trustlines, setTrustlines] = useState<TrustlineStatus>(EMPTY_TRUSTLINES);
+  // Which wallet + series the trustline / receipt answers belong to (null = none read yet).
+  const [trustlinesFor, setTrustlinesFor] = useState<string | null>(null);
+  const [receiptsFor, setReceiptsFor] = useState<string | null>(null);
   const [solvency, setSolvency] = useState<Solvency | null>(null);
   const [maturity, setMaturity] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
@@ -201,8 +210,15 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
         if (mStatsR.status === 'fulfilled') setMarketStats(mStatsR.value);
         if (nextPositions !== undefined) setPositions(nextPositions);
         if (nextBalances !== undefined) setBalances(nextBalances);
-        if (nextTrustlines !== undefined) setTrustlines(nextTrustlines);
-        if (nextReceipts !== undefined) setReceipts(nextReceipts);
+        const answerKey = isConnected && address ? `${activeSeriesId}:${address}` : null;
+        if (nextTrustlines !== undefined) {
+          setTrustlines(nextTrustlines);
+          setTrustlinesFor(answerKey);
+        }
+        if (nextReceipts !== undefined) {
+          setReceipts(nextReceipts);
+          setReceiptsFor(answerKey);
+        }
         if (nextLp !== undefined) setLpPosition(nextLp);
         // A load that read the wallet settles its staleness; one that skipped it leaves it as is.
         if (!isConnected) walletStale.current = false;
@@ -289,6 +305,8 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
       positions,
       balances,
       trustlines,
+      trustlinesKnown: !!address && trustlinesFor === `${activeSeriesId}:${address}`,
+      receiptsKnown: !!address && receiptsFor === `${activeSeriesId}:${address}`,
       solvency,
       maturity,
       paused,
@@ -309,6 +327,10 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
       positions,
       balances,
       trustlines,
+      trustlinesFor,
+      receiptsFor,
+      address,
+      activeSeriesId,
       solvency,
       maturity,
       paused,

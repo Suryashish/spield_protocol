@@ -57,7 +57,7 @@ import { withdrawChains, withdrawConversionFor } from '@/lib/withdrawJourney';
 type Mode = 'deposit' | 'redeem';
 const DepositPanel = () => {
   const { address, isConnected, openWalletPicker, connecting, onCorrectNetwork } = useWallet();
-  const { balances, paused, trustlines, maturity, lastUpdated } = useProtocol();
+  const { balances, paused, trustlines, trustlinesKnown, maturity, lastUpdated } = useProtocol();
   const { isCurrentEnded, activeSeries } = useSeries();
   const { navigate } = useNav();
   const { run, runSteps, busy } = useTxAction();
@@ -123,7 +123,8 @@ const DepositPanel = () => {
   // A connected wallet must trust PT before the engine can mint to it. YT needs no trustline —
   // it is a hook-bearing contract rather than a classic asset, which is what lets it settle
   // interest on transfer at all.
-  const needsTrustlines = isConnected && onCorrectNetwork && !trustlines.ready;
+  // Only once the trustline read has answered: a read still in flight is not a missing trustline.
+  const needsTrustlines = isConnected && onCorrectNetwork && trustlinesKnown && !trustlines.ready;
 
   // Cross-chain: a deposit paid from another chain (only while minting is open), or a redemption
   // received on another chain. Both replace the Stellar-only controls they stand in for.

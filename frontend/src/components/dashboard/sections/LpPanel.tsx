@@ -46,7 +46,7 @@ const REMOVE_ROUTE: Route = {
  */
 const LpPanel = () => {
   const { address, isConnected, openWalletPicker, connecting, onCorrectNetwork } = useWallet();
-  const { balances, marketStats: m, lpPosition, trustlines, maturity } = useProtocol();
+  const { balances, marketStats: m, lpPosition, trustlines, trustlinesKnown, maturity } = useProtocol();
   const { isCurrentEnded, activeSeries } = useSeries();
   const { run, runSteps, busy } = useTxAction();
 
@@ -104,7 +104,8 @@ const LpPanel = () => {
   const overPt = ptValid && ptParsed > ptBalHuman;
   const overUsdc = ptValid && usdcNeeded > usdcBalHuman;
 
-  const needsTrustlines = isConnected && onCorrectNetwork && !trustlines.ready;
+  // Only once the trustline read has answered: a read still in flight is not a missing trustline.
+  const needsTrustlines = isConnected && onCorrectNetwork && trustlinesKnown && !trustlines.ready;
 
   const sharesHuman = lpPosition ? fromBaseUnits(lpPosition.shares) : 0;
   const hasShares = sharesHuman > 0;

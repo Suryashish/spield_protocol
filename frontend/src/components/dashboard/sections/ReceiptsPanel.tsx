@@ -278,7 +278,7 @@ const ReceiptRow = ({
  */
 const ReceiptsPanel = () => {
   const { isConnected, address } = useWallet();
-  const { receipts, vaultStats } = useProtocol();
+  const { receipts, receiptsKnown, vaultStats } = useProtocol();
   const { run, busy } = useTxAction();
   const now = useNowSecs();
 
@@ -357,6 +357,11 @@ const ReceiptsPanel = () => {
         ) : !isConnected ? (
           <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">
             Connect your wallet
+          </p>
+        ) : receipts.length === 0 && !receiptsKnown ? (
+          // The first read hasn't answered yet (slow or throttled RPC): never claim "no receipts".
+          <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground" data-testid="receipts-loading">
+            Loading your receipts…
           </p>
         ) : receipts.length === 0 ? (
           <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">
