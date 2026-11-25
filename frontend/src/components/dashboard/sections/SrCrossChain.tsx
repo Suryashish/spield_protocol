@@ -25,12 +25,26 @@ import {
   swapFloor,
   toStellarUnits,
   type SrTerms,
+  type JourneyStart,
 } from '@/lib/bridgeJourney';
 import { advanceJourney, readSrTerms } from '@/lib/bridgeJourneyRunner';
 import { burnableUnits, fetchStellarSourceFeeBps, stellarBurnFee } from '@/lib/stellarCctp';
 import { createWithdrawal, withdrawChains, withdrawConversionFor, withdrawStore } from '@/lib/withdrawJourney';
 import { advanceWithdrawal, type EvmHandle } from '@/lib/withdrawJourneyRunner';
+import {
+  crossIn,
+  srWrapRoute,
+  MIN_STELLAR_XLM,
+  arrivalLabel,
+  burnFailedAfterSendText,
+  burnPendingText,
+  standardWait,
+  trackedBurn,
+  MIN_CROSS_OUT_UNITS,
+  TOO_SMALL_TO_SEND,
+} from '@/lib/crosschain-route';
 import AmountField from './AmountField';
+import FundRoute from '../ustry/FundRoute';
 import { NetworkIcon } from './networkIcons';
 
 /**
@@ -43,7 +57,7 @@ import { NetworkIcon } from './networkIcons';
  * lending-pool cash crunch: it pays what it can and leaves the rest as SR.
  */
 
-const MIN_XLM = 3;
+const MIN_XLM = MIN_STELLAR_XLM;
 
 const Notice = ({ tone, children }: { tone: 'error' | 'muted'; children: React.ReactNode }) => (
   <div className={cn(
@@ -105,6 +119,15 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
   const sharesEstimate = terms && wrapEstimate !== null && wrapEstimate > 0n ? terms.previewShares : null;
   const busy = phase !== 'idle';
   const sourceName = src.source?.name ?? 'the source chain';
+
+  // The whole path, from USDC on the source chain to SR (with the testnet conversion hop).
+  const source = src.source;
+  const isSolana = src.isSolana;
+  const converts = Boolean(conversion);
+  const route = useMemo(
+    () => (source ? crossIn(srWrapRoute('enter'), { short: source.short, name: source.name, solana: isSolana }, converts) : null),
+    [source, isSolana, converts],
+  );
 
   useEffect(() => {
     if (!conversion || expected <= 0n) {
@@ -211,23 +234,12 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
     setConfirm(null);
     setFailed(false);
     const toastId = toast.push({ kind: 'pending', title: `Wrap from ${sourceName}`, message: 'Confirm in your wallet…' });
-    let hash: string;
-    try {
-      hash = await src.burn({ amountUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); } });
-    } catch (e) {
-      setPhase('idle');
-      setFailed(true);
-      const text = e instanceof Error ? e.message : 'Nothing was sent.';
-      setMessage(text);
-      toast.update(toastId, { kind: 'error', title: 'Wrap not started', message: text });
-      return;
-    }
-    // The USDC is on its way: save the journey first, so it can always resume.
-    journeyStore.add(createJourney({
-      id: hash,
+    // Every journey field is fixed BEFORE the burn, so nothing can throw once the USDC is sent.
+    const sourceChain = src.source!;
+    const journeyPlan: Omit<JourneyStart, 'id'> = {
       environment: env,
-      sourceChainShort: src.source!.short,
-      sourceChainName: src.source!.name,
+      sourceChainShort: sourceChain.short,
+      sourceChainName: sourceChain.name,
       mode: src.mode,
       amount,
       amountUnits: amountUnits.toString(),
@@ -244,12 +256,41 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
       receiveUsdc: cctpUsdcContract(env),
       convert: conversion ?? null,
       target: 'sr',
-    }, Date.now()));
+    };
+    const outcome = await trackedBurn(
+      (onSubmitted) => src.burn({ amountUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); }, onSubmitted }),
+      // The USDC is on its way from here: the journey is saved first, so it can always resume.
+      (id) => {
+        journeyStore.add(createJourney({ ...journeyPlan, id }, Date.now()));
+        setPhase('journey');
+        setMessage(`Sent from ${sourceChain.name}. Waiting for it to confirm…`);
+        toast.update(toastId, { message: `Sent from ${sourceChain.name}. Waiting for it to confirm…` });
+      },
+    );
+    if (outcome.kind === 'notSent') {
+      setPhase('idle');
+      setFailed(true);
+      const text = outcome.error instanceof Error ? outcome.error.message : 'Nothing was sent.';
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Wrap not started', message: text });
+      return;
+    }
+    if (outcome.kind === 'failedAfterSend') {
+      setPhase('idle');
+      setFailed(true);
+      const text = burnFailedAfterSendText(sourceChain.name, outcome.error);
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Wrap needs a check', message: text });
+      return;
+    }
+    const hash = outcome.hash;
     setAmount('');
     setPhase('journey');
     setMessage(conversion
       ? 'Sent. Waiting for Circle, then you sign on Stellar to receive, convert and wrap.'
       : 'Sent. Waiting for Circle, then you sign twice on Stellar: receive, then wrap.');
+    // Sent but not confirmed yet: Circle attests it once it lands; the journey waits for that.
+    if (outcome.kind === 'pending') setMessage(burnPendingText(sourceChain.name));
     const j = await advanceJourney(hash);
     setPhase('idle');
     src.refreshBalance();
@@ -272,13 +313,18 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
     setMessage('');
     void src.connect().catch((e) => { setFailed(true); setMessage(e instanceof Error ? e.message : 'Could not connect.'); });
   };
+  // A closed product never asks for a wallet: it says so first, and the button stays disabled.
+  const closed = !busy && Boolean(blocked);
   const onClick = () => {
+    if (closed) return;
     if (!stellar.isConnected) return stellar.openWalletPicker();
     if (!src.address) return connectSource();
     void review();
   };
 
-  const cta = !stellar.isConnected
+  const cta = closed
+    ? 'Not available here'
+    : !stellar.isConnected
     ? 'Connect Stellar wallet'
     : !src.address
       ? `Connect ${sourceName} wallet`
@@ -293,7 +339,7 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
                       : issue ? 'SR cannot take this amount'
                         : swapUnfair ? 'No fair conversion right now'
                           : `Wrap from ${sourceName}`;
-  const disabled = busy || (stellar.isConnected && Boolean(src.address) && (
+  const disabled = busy || closed || (stellar.isConnected && Boolean(src.address) && (
     !stellar.onCorrectNetwork || Boolean(blocked) || amountUnits <= 0n || overBalance || src.feeStatus !== 'ready' ||
     needsTrustline || Boolean(readinessIssue) || Boolean(issue) || termsLoading || !terms || swapUnfair ||
     (Boolean(conversion) && swapOut === null)
@@ -308,7 +354,7 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
         disabled={busy}
         tokenControl={
           <span className="flex shrink-0 items-center gap-1.5">
-            {!src.address && (
+            {!src.address && !closed && (
               <button
                 type="button"
                 onClick={connectSource}
@@ -343,16 +389,30 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
         </div>
       ) : null}
 
-      <div className="flex justify-center"><ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden /></div>
+      {/* Same divider and "You receive" box as the Stellar wrap, so switching "Pay with" to another
+          chain changes only where the USDC comes from. */}
+      <div className="flex justify-center">
+        <ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden />
+      </div>
 
       <div className="rounded-lg border bg-muted/30 p-3 text-sm">
         <div className="flex items-center justify-between">
           <span className="text-muted-foreground">You receive (SR)</span>
-          <span className="font-medium tabular-nums">
+          <span className="flex items-center gap-2 font-medium tabular-nums">
             {termsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : sharesEstimate !== null ? `≈ ${formatTokenUnits(sharesEstimate, 7, 4)}` : '—'}
           </span>
         </div>
       </div>
+
+      {/* How the funds move, end to end. A preview only: once sent, the journey card below tracks
+          each step. Not when SR here cannot take bridged USDC at all. */}
+      {route && !blocked && (
+        <FundRoute
+          route={route}
+          progress={{ state: 'idle' }}
+          preview={amountUnits > 0n && !overBalance && !issue && !swapUnfair}
+        />
+      )}
 
       <div className="space-y-1.5 well rounded-lg p-3 text-[12.5px]">
         <div className="flex justify-between" data-testid="wrapped-row">
@@ -377,11 +437,11 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
                 <button key={m} type="button" disabled={busy} aria-pressed={src.mode === m} onClick={() => src.setMode(m)}
                   className={cn('flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]', src.mode === m ? 'border-brand/50 bg-brand/10 text-brand-text' : 'border-border text-muted-foreground')}>
                   {m === 'fast' ? <Zap size={11} /> : <CircleGauge size={11} />}
-                  {m === 'fast' ? 'Seconds' : '~15–20 min'}
+                  {m === 'fast' ? 'Seconds' : standardWait(src.source?.short)}
                 </button>
               ))}
             </span>
-          ) : <span>{src.mode === 'fast' ? 'In seconds' : '~15–20 min'}</span>}
+          ) : <span>{arrivalLabel(src.source?.short, src.mode)}</span>}
         </div>
         {conversion && (
           <div className="flex justify-between gap-3" data-testid="conversion-row">
@@ -401,7 +461,7 @@ export const CrossChainWrap = ({ chainId, picker }: { chainId: number; picker: R
       {blocked && <Notice tone="error">{blocked}</Notice>}
       {swapUnfair && <Notice tone="error">The Stellar exchange cannot convert this amount at a fair price right now. Try a smaller amount or again shortly.</Notice>}
       {issue && <Notice tone="error">{TERMS_ISSUE_TEXT[issue]}</Notice>}
-      {readinessIssue && <Notice tone="error">{readinessIssue}</Notice>}
+      {readinessIssue && !closed && <Notice tone="error">{readinessIssue}</Notice>}
       {src.feeStatus === 'error' && <Notice tone="error">{src.feeError} Wraps from other chains pause until Circle&apos;s fee can be read.</Notice>}
       {needsTrustline && (
         <div className="space-y-2">
@@ -507,7 +567,10 @@ export const UnwrapToChain = ({
       if (shares <= 0n) throw new Error('Enter an amount of SR to unwrap.');
       const ready = await receiveReadiness(stellar.address, CCTP_USDC[NETWORK_KEY]);
       if (!ready.exists) throw new Error('Your Stellar account is not activated.');
-      if (conversion && !ready.hasTrustline) throw new Error('Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is converted into it before sending.');
+      // Circle's burn on Stellar spends Circle USDC: the trustline is needed on every network.
+      if (!ready.hasTrustline) throw new Error(conversion
+        ? 'Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is converted into it before sending.'
+        : 'Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is sent to the other chain from it.');
       if (ready.spendableXlm < MIN_XLM) throw new Error(`Keep at least ${MIN_XLM} spendable XLM in your Stellar wallet for the Stellar signatures.`);
       // What the unwrap pays: capped by the pool's exit capacity right now (the rest stays SR).
       const partial = maxRedeemable !== null && shares > maxRedeemable;
@@ -523,7 +586,9 @@ export const UnwrapToChain = ({
       const burn = burnableUnits(sendable);
       if (burn <= 0n) throw new Error('This amount is too small to send.');
       const { fee } = stellarBurnFee(burn, await fetchStellarSourceFeeBps(getCctpConfig(NETWORK_KEY), chain.domain));
-      setReview({ shares, usdc, burn, fee, arrives: (burn - fee) / 10n, partial });
+      const arrives = (burn - fee) / 10n;
+      if (arrives < MIN_CROSS_OUT_UNITS) throw new Error(TOO_SMALL_TO_SEND);
+      setReview({ shares, usdc, burn, fee, arrives, partial });
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not check the unwrap.');
     } finally {
@@ -599,7 +664,7 @@ export const UnwrapToChain = ({
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Paid out on Stellar</span><b>≈ {formatTokenUnits(review.usdc, 7, 4)} USDC</b></div>
                   {conversion && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Converted on Stellar</span><b>1-for-1, at least 99%</b></div>}
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Circle fee</span><b>{formatTokenUnits(review.fee, 7, 4)} USDC</b></div>
-                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 4)} USDC</b></div>
+                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 6)} USDC</b></div>
                 </div>
                 {review.partial && (
                   <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-500">The lending pool can only pay part of this right now; the rest stays as SR in your wallet.</p>

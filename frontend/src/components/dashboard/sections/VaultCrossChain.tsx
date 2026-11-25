@@ -27,10 +27,22 @@ import {
   swapFloor,
   termsIssue,
   toStellarUnits,
+  type JourneyStart,
   type VaultTerms,
 } from '@/lib/bridgeJourney';
 import { advanceJourney, readVaultTerms } from '@/lib/bridgeJourneyRunner';
+import {
+  MIN_STELLAR_XLM,
+  arrivalLabel,
+  burnFailedAfterSendText,
+  burnPendingText,
+  crossIn,
+  standardWait,
+  trackedBurn,
+  vaultRoute,
+} from '@/lib/crosschain-route';
 import AmountField from './AmountField';
+import FundRoute from '../ustry/FundRoute';
 import { NetworkIcon } from './networkIcons';
 
 /**
@@ -44,7 +56,7 @@ import { NetworkIcon } from './networkIcons';
  */
 
 /** XLM the Stellar wallet should keep spendable for the receive and deposit fees. */
-export const MIN_JOURNEY_XLM = 3;
+export const MIN_JOURNEY_XLM = MIN_STELLAR_XLM;
 
 export type PayFrom = 'stellar' | number;
 
@@ -166,6 +178,15 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
         : null;
   const payout = terms && depositEstimate !== null && depositEstimate > 0n ? depositEstimate + terms.coupon : null;
 
+  // The whole path, from USDC on the source chain to the receipt (with the testnet conversion hop).
+  const source = src.source;
+  const isSolana = src.isSolana;
+  const converts = Boolean(conversion);
+  const route = useMemo(
+    () => (source ? crossIn(vaultRoute('enter'), { short: source.short, name: source.name, solana: isSolana }, converts) : null),
+    [source, isSolana, converts],
+  );
+
   useEffect(() => {
     const t = window.setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
     return () => window.clearInterval(t);
@@ -281,29 +302,13 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
   const start = async (c: Confirm) => {
     setConfirm(null);
     setFailed(false);
-    const toastId = toast.push({ kind: 'pending', title: `Deposit from ${src.source?.name}`, message: 'Confirm in your wallet…' });
-    let hash: string;
-    try {
-      hash = await src.burn({
-        amountUnits,
-        recipient: c.recipient,
-        maxFee: c.maxFee,
-        onStatus: (status, text) => { setPhase(status); setMessage(text); },
-      });
-    } catch (e) {
-      setPhase('idle');
-      setFailed(true);
-      const text = e instanceof Error ? e.message : 'Nothing was sent.';
-      setMessage(text);
-      toast.update(toastId, { kind: 'error', title: 'Deposit not started', message: text });
-      return;
-    }
-    // From here the USDC is on its way: the journey is saved first, so it can always resume.
-    journeyStore.add(createJourney({
-      id: hash,
+    const sourceChain = src.source!;
+    const toastId = toast.push({ kind: 'pending', title: `Deposit from ${sourceChain.name}`, message: 'Confirm in your wallet…' });
+    // Every journey field is fixed BEFORE the burn, so nothing can throw once the USDC is sent.
+    const journeyPlan: Omit<JourneyStart, 'id'> = {
       environment: env,
-      sourceChainShort: src.source!.short,
-      sourceChainName: src.source!.name,
+      sourceChainShort: sourceChain.short,
+      sourceChainName: sourceChain.name,
       mode: src.mode,
       amount,
       amountUnits: amountUnits.toString(),
@@ -319,12 +324,47 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
       quotedPayout: c.payout.toString(),
       receiveUsdc: cctpUsdcContract(env),
       convert: conversion ?? null,
-    }, Date.now()));
-    setAmount('');
+    };
+    const outcome = await trackedBurn(
+      (onSubmitted) => src.burn({
+        amountUnits,
+        recipient: c.recipient,
+        maxFee: c.maxFee,
+        onStatus: (status, text) => { setPhase(status); setMessage(text); },
+        onSubmitted,
+      }),
+      // The USDC is on its way from here: the journey is saved first, so it can always resume.
+      (id) => {
+        journeyStore.add(createJourney({ ...journeyPlan, id }, Date.now()));
+        setAmount('');
+        setPhase('journey');
+        setMessage(`Sent from ${sourceChain.name}. Waiting for it to confirm…`);
+        toast.update(toastId, { message: `Sent from ${sourceChain.name}. Waiting for it to confirm…` });
+      },
+    );
+    if (outcome.kind === 'notSent') {
+      setPhase('idle');
+      setFailed(true);
+      const text = outcome.error instanceof Error ? outcome.error.message : 'Nothing was sent.';
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Deposit not started', message: text });
+      return;
+    }
+    if (outcome.kind === 'failedAfterSend') {
+      setPhase('idle');
+      setFailed(true);
+      const text = burnFailedAfterSendText(sourceChain.name, outcome.error);
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Deposit needs a check', message: text });
+      return;
+    }
+    const hash = outcome.hash;
     setPhase('journey');
-    setMessage(conversion
-      ? 'Sent. Waiting for Circle, then you sign on Stellar to receive, convert and deposit.'
-      : 'Sent. Waiting for Circle, then you sign twice on Stellar: receive, then deposit.');
+    setMessage(outcome.kind === 'pending'
+      ? burnPendingText(sourceChain.name)
+      : conversion
+        ? 'Sent. Waiting for Circle, then you sign on Stellar to receive, convert and deposit.'
+        : 'Sent. Waiting for Circle, then you sign twice on Stellar: receive, then deposit.');
     const j = await advanceJourney(hash);
     setPhase('idle');
     src.refreshBalance();
@@ -343,7 +383,11 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
   };
 
   const sourceName = src.source?.name ?? 'the source chain';
-  const cta = !stellar.isConnected
+  // A closed product never asks for a wallet: it says so first, and the button stays disabled.
+  const closed = !busy && (isCurrentEnded || Boolean(blocked));
+  const cta = closed
+    ? 'Not available for this maturity'
+    : !stellar.isConnected
     ? 'Connect Stellar wallet'
     : !src.address
       ? `Connect ${sourceName} wallet`
@@ -371,7 +415,7 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
                             ? 'No fair conversion right now'
                           : `Deposit from ${sourceName}`;
 
-  const disabled = busy || (stellar.isConnected && Boolean(src.address) && (
+  const disabled = busy || closed || (stellar.isConnected && Boolean(src.address) && (
     !stellar.onCorrectNetwork || isCurrentEnded || Boolean(blocked) || paused || amountUnits <= 0n || overBalance ||
     src.feeStatus !== 'ready' || needsTrustline || Boolean(readinessIssue) || Boolean(issue) || termsLoading || !terms ||
     swapUnfair || (Boolean(conversion) && swapOut === null)
@@ -384,6 +428,7 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
   };
 
   const onClick = () => {
+    if (closed) return;
     if (!stellar.isConnected) return stellar.openWalletPicker();
     if (!src.address) return connectSource();
     void review();
@@ -399,7 +444,7 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
         tokenControl={
           <span className="flex shrink-0 items-center gap-1.5">
             {/* The other chain's wallet, one click away, right where its USDC is chosen. */}
-            {!src.address && (
+            {!src.address && !closed && (
               <button
                 type="button"
                 onClick={connectSource}
@@ -459,6 +504,16 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
         hintTone="brand"
       />
 
+      {/* How the funds move, end to end. A preview only: once sent, the journey card below tracks
+          each step. Not when this series cannot take bridged USDC at all. */}
+      {route && !blocked && !isCurrentEnded && (
+        <FundRoute
+          route={route}
+          progress={{ state: 'idle' }}
+          preview={amountUnits > 0n && !overBalance && !issue && !swapUnfair}
+        />
+      )}
+
       <div className="space-y-1.5 well rounded-lg p-3 text-[12.5px]">
         <div className="flex justify-between" data-testid="deposited-row">
           <span className="flex items-center gap-1 text-muted-foreground">
@@ -496,12 +551,12 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
                   className={cn('flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]', src.mode === m ? 'border-brand/50 bg-brand/10 text-brand-text' : 'border-border text-muted-foreground')}
                 >
                   {m === 'fast' ? <Zap size={11} /> : <CircleGauge size={11} />}
-                  {m === 'fast' ? 'Seconds' : '~15–20 min'}
+                  {m === 'fast' ? 'Seconds' : standardWait(src.source?.short)}
                 </button>
               ))}
             </span>
           ) : (
-            <span>{src.mode === 'fast' ? 'In seconds' : '~15–20 min'}</span>
+            <span>{arrivalLabel(src.source?.short, src.mode)}</span>
           )}
         </div>
         {conversion && (
@@ -542,7 +597,7 @@ export const CrossChainVaultDeposit = ({ chainId, picker }: { chainId: number; p
         </Notice>
       )}
       {issue && <Notice tone="error">{TERMS_ISSUE_TEXT[issue]}</Notice>}
-      {readinessIssue && <Notice tone="error">{readinessIssue}</Notice>}
+      {readinessIssue && !closed && <Notice tone="error">{readinessIssue}</Notice>}
       {src.feeStatus === 'error' && <Notice tone="error">{src.feeError} Deposits from other chains pause until Circle&apos;s fee can be read.</Notice>}
       {needsTrustline && (
         <div className="space-y-2">

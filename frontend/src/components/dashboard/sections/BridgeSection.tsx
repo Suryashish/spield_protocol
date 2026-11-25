@@ -19,6 +19,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import {
@@ -33,14 +34,23 @@ import { useToast } from '@/context/ToastContext';
 import { useWallet } from '@/context/WalletContext';
 import { useBridgeHistory, type BridgeTransfer } from '@/lib/bridgeHistory';
 import {
+  BurnPendingError,
   FAST_FINALITY_THRESHOLD,
   MAX_BURN_UNITS,
   STANDARD_FINALITY_THRESHOLD,
+  TxPendingError,
   addFeeBuffer,
   buildApprovalCalldata,
   buildBurnCalldata,
   calculateProtocolFee,
+  cctpMessageNonce,
+  decodeForwarderMessage,
   estimateSourceGas,
+  findCctpSource,
+  knownCctpSources,
+  stellarNonceUsed,
+  type CctpConfig,
+  type Hex,
   fetchCircleFeeRate,
   formatTokenUnits,
   getActiveChainId,
@@ -65,6 +75,7 @@ import {
   createSolanaConnection,
   estimateSolanaBurnFee,
   getSolanaUsdcBalance,
+  getSourceBurnStatus,
   sendSolanaBurn,
   type SolanaWalletProvider,
 } from '@/lib/cctpSolana';
@@ -147,7 +158,8 @@ const BridgePanel = ({
   );
   const source = useMemo(
     () => availableSources.find((item) => item.chainId === sourceChainId) ??
-      availableSources[bridgeEnvironment === 'mainnet' ? 1 : 0],
+      availableSources[bridgeEnvironment === 'mainnet' ? 1 : 0] ??
+      availableSources[0],
     [availableSources, bridgeEnvironment, sourceChainId],
   );
   const sourceIsSolana = isSolanaSource(source);
@@ -498,11 +510,30 @@ const BridgePanel = ({
 
   const executeBridge = async (lockedRecipient: string) => {
     let submittedBurnHash = '';
+    let burnConfirmed = false;
     const toastId = toast.push({
       kind: 'pending',
       title: 'Bridge USDC',
       message: `Verify the CCTP burn in your ${sourceIsSolana ? 'Solana' : 'EVM'} wallet.`,
     });
+    // Tracked the moment the burn hash is known, BEFORE its confirmation: a slow, sped-up or
+    // multisig burn is never left untracked, and can always be resumed by this hash.
+    const trackSubmitted = (hash: string) => {
+      submittedBurnHash = hash;
+      setBurnHash(hash);
+      onTracked({
+        hash,
+        sourceChainShort: source.short,
+        sourceChainName: source.name,
+        amount,
+        recipient: lockedRecipient,
+        environment: bridgeEnvironment,
+        mode: activeMode,
+        startedAt: Date.now(),
+        status: 'attesting',
+      });
+      setNotice(`Your send was submitted on ${source.name}. Waiting for it to confirm…`);
+    };
     try {
       if (!sourceAddress) throw new Error('Connect a source wallet first.');
       if (confirmedMaxFee === null) {
@@ -567,13 +598,15 @@ const BridgePanel = ({
           nativeBalance,
         });
         if (nativeBalance < burnCost) {
-          throw new Error(`Your Solana wallet needs more SOL for the CCTP burn fee.`);
+          throw new Error(
+            `Your Solana wallet needs at least ${formatTokenUnits(burnCost, 9, 6)} SOL: the network fee plus the rent for Circle's message account. No USDC was burned.`,
+          );
         }
         setNotice(
-          `Recipient and fee verified. Estimated burn fee: ${formatTokenUnits(burnCost, 9, 9)} SOL.`,
+          `Recipient and fee verified. Estimated burn cost: ${formatTokenUnits(burnCost, 9, 9)} SOL (network fee + message-account rent).`,
         );
         setStep('burning');
-        submittedBurnHash = await sendSolanaBurn({
+        await sendSolanaBurn({
           provider: reown.solanaProvider as SolanaWalletProvider,
           config,
           source,
@@ -582,6 +615,7 @@ const BridgePanel = ({
           recipient: lockedRecipient,
           maxFee: confirmedMaxFee,
           finalityThreshold,
+          onSubmitted: trackSubmitted,
         });
       } else {
         if (!provider) throw new Error('The connected EVM wallet provider is unavailable.');
@@ -621,46 +655,48 @@ const BridgePanel = ({
           setNotice('Recipient and fee verified. Review the wallet’s live gas quote before confirming the burn.');
         }
         setStep('burning');
-        submittedBurnHash = await sendEvmTransaction(
-          provider,
-          sourceAddress,
-          config.messenger,
-          burnCalldata,
-        );
+        try {
+          await sendEvmTransaction(
+            provider,
+            sourceAddress,
+            config.messenger,
+            burnCalldata,
+            { onSubmitted: trackSubmitted },
+          );
+        } catch (error) {
+          if (error instanceof TxPendingError) throw new BurnPendingError(error.hash, source.name);
+          throw error;
+        }
       }
-      setBurnHash(submittedBurnHash);
+      burnConfirmed = true;
       setStep('attesting');
       setNotice('Circle is producing the CCTP attestation. This can take a few minutes.');
-      onTracked({
-        hash: submittedBurnHash,
-        sourceChainShort: source.short,
-        sourceChainName: source.name,
-        amount,
-        recipient: lockedRecipient,
-        environment: bridgeEnvironment,
-        mode: activeMode,
-        startedAt: Date.now(),
-        status: 'attesting',
-      });
 
       const attestation = await getAttestation(config, source, submittedBurnHash);
       setStep('forwarding');
       setNotice('Circle attested the burn. Sign the Stellar mint-and-forward transaction.');
       onTransferUpdate(submittedBurnHash, { status: 'forwarding' });
       await verifyConnectedRecipient(lockedRecipient);
-      const stellarHash = await mintAndForward({
-        config,
-        message: attestation.message,
-        attestation: attestation.attestation,
-        recipient: lockedRecipient,
-        signTransaction: signWithWallet,
-        onPreparedFee: (fee) => {
-          setStellarPreparedFee(fee);
-          setNotice(
-            `Review the Stellar mint transaction. Maximum network fee: ${formatXlmStroops(fee)} XLM.`,
-          );
-        },
-      });
+      let stellarHash: string | null;
+      try {
+        stellarHash = await mintAndForward({
+          config,
+          message: attestation.message,
+          attestation: attestation.attestation,
+          recipient: lockedRecipient,
+          signTransaction: signWithWallet,
+          onPreparedFee: (fee) => {
+            setStellarPreparedFee(fee);
+            setNotice(
+              `Review the Stellar mint transaction. Maximum network fee: ${formatXlmStroops(fee)} XLM.`,
+            );
+          },
+        });
+      } catch (error) {
+        // It may have been received anyway (a relayer, or the mint landed despite the error).
+        if (!(await receivedOnStellar(config, attestation.message))) throw error;
+        stellarHash = null;
+      }
       setStep('complete');
       setNotice('Native USDC has been minted and forwarded to your Stellar wallet.');
       onTransferUpdate(submittedBurnHash, {
@@ -672,19 +708,37 @@ const BridgePanel = ({
         kind: 'success',
         title: 'CCTP transfer complete',
         message: 'Native USDC was minted on Stellar.',
-        hash: stellarHash,
+        ...(stellarHash ? { hash: stellarHash } : {}),
       });
       setBalanceRefresh((current) => current + 1);
       setAmount('');
       setConfirmedMaxFee(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Bridge could not be completed.';
+      if (error instanceof BurnPendingError) {
+        // Sent, not confirmed yet: tracked below, never "failed" or "not started".
+        setStep('idle');
+        setNotice(`${message} Press Resume in Recent transfers once it confirms.`);
+        if (submittedBurnHash) onTransferUpdate(submittedBurnHash, { status: 'attesting', error: null });
+        toast.dismiss(toastId);
+        return;
+      }
       setStep('error');
       setNotice(message);
       if (submittedBurnHash) {
-        onTransferUpdate(submittedBurnHash, { status: 'error', error: message });
+        const reverted = !burnConfirmed;
+        const recorded = reverted
+          ? `The send on ${source.name} did not go through (${message}). Nothing left your wallet there.`
+          : message;
+        onTransferUpdate(submittedBurnHash, { status: 'error', error: recorded });
+        toast.update(toastId, {
+          kind: 'error',
+          title: reverted ? 'Send did not go through' : 'Transfer needs attention',
+          message: reverted ? recorded : `${message} Your burn is tracked: resume it from Recent transfers.`,
+        });
+        return;
       }
-      toast.update(toastId, { kind: 'error', title: 'Bridge failed', message });
+      toast.update(toastId, { kind: 'error', title: 'Bridge not started', message });
     }
   };
 
@@ -1101,6 +1155,18 @@ const assertCanReceive = async (recipient: string, environment: NetworkKey) => {
   if (!ready.hasTrustline) throw new Error('Add a USDC trustline to your Stellar wallet before bridging, or the mint on Stellar will fail.');
 };
 
+/**
+ * Was this attested message already received on Stellar (by this app, a relayer, or another
+ * device)? Circle's Stellar MessageTransmitter knows; a failed read counts as "not known".
+ */
+const receivedOnStellar = async (config: CctpConfig, message: Hex): Promise<boolean> => {
+  try {
+    return await stellarNonceUsed(config, cctpMessageNonce(message));
+  } catch {
+    return false;
+  }
+};
+
 const fmtTime = (ms: number): string => new Date(ms).toLocaleTimeString(undefined, {
   hour: '2-digit',
   minute: '2-digit',
@@ -1109,43 +1175,87 @@ const fmtTime = (ms: number): string => new Date(ms).toLocaleTimeString(undefine
 
 const TransferRow = ({ transfer, onUpdate }: { transfer: BridgeTransfer; onUpdate: BridgeHistoryApi['update'] }) => {
   const transferConfig = getCctpConfig(transfer.environment);
-  const source = transferConfig.sources.find((item) => item.short === transfer.sourceChainShort);
+  // Any known source: a transfer started on a build that offered a chain this one does not can
+  // still be finished (only Circle's domain is needed).
+  const source = findCctpSource(transfer.environment, transfer.sourceChainShort);
   const stellarWallet = useWallet();
   const [resuming, setResuming] = useState(false);
   // A burn that never got its Stellar mint (tab closed, attestation slow, signature rejected) can
   // always be finished: Circle's attestation is fetched again and the mint is signed by the
-  // recipient. A mint that already happened cannot happen twice (Circle's nonce), it only fails.
-  const canResume = !transfer.stellarHash && transfer.status !== 'complete' && transfer.environment === NETWORK_KEY && Boolean(source);
+  // connected wallet. The forwarder delivers to the recipient locked in the burn, whoever signs,
+  // and a message that was already received is detected first (never minted twice).
+  const canResume = !transfer.stellarHash && transfer.status !== 'complete' && transfer.environment === NETWORK_KEY &&
+    Boolean(source) && !transferConfig.disabled;
   const resume = async () => {
     if (!source) return;
-    if (stellarWallet.address !== transfer.recipient) {
+    const signer = stellarWallet.address?.trim() ?? '';
+    if (!signer) {
       stellarWallet.openWalletPicker();
-      onUpdate(transfer.hash, { error: `Connect the recipient wallet ${shortenAddress(transfer.recipient, 4, 4)} to finish this transfer.` });
+      onUpdate(transfer.hash, { error: 'Connect a Stellar wallet to finish this transfer.' });
       return;
     }
     setResuming(true);
     try {
+      // A burn that reverted, or was never mined, will never be attested: say so instead of waiting.
+      const burn = await getSourceBurnStatus(source, transfer.hash, transfer.startedAt);
+      if (burn === 'failed' || burn === 'dropped') {
+        onUpdate(transfer.hash, {
+          status: 'error',
+          error: burn === 'failed'
+            ? `The send on ${source.name} did not go through (it reverted). Nothing left your wallet there.`
+            : `The send on ${source.name} was never confirmed (dropped or replaced). Nothing left your wallet with it; if it was sped up, resume the new transaction hash instead.`,
+        });
+        return;
+      }
       onUpdate(transfer.hash, { status: 'attesting', error: null });
       const attestation = await getAttestation(transferConfig, source, transfer.hash);
+      // The attested message is the source of truth for what arrives and where.
+      let decoded: ReturnType<typeof decodeForwarderMessage> | null = null;
+      try {
+        decoded = decodeForwarderMessage(attestation.message);
+      } catch {
+        decoded = null;
+      }
+      if (decoded) {
+        onUpdate(transfer.hash, {
+          recipient: decoded.recipient,
+          amount: formatTokenUnits(decoded.amount, 6, 6).replaceAll(',', ''),
+        });
+      }
+      if (await receivedOnStellar(transferConfig, attestation.message)) {
+        onUpdate(transfer.hash, { status: 'complete', error: null });
+        return;
+      }
       onUpdate(transfer.hash, { status: 'forwarding' });
-      const stellarHash = await mintAndForward({
-        config: transferConfig,
-        message: attestation.message,
-        attestation: attestation.attestation,
-        recipient: transfer.recipient,
-        signTransaction: signWithWallet,
-      });
+      let stellarHash: string | null;
+      try {
+        stellarHash = await mintAndForward({
+          config: transferConfig,
+          message: attestation.message,
+          attestation: attestation.attestation,
+          recipient: signer,
+          signTransaction: signWithWallet,
+        });
+      } catch (error) {
+        if (!(await receivedOnStellar(transferConfig, attestation.message))) throw error;
+        stellarHash = null;
+      }
       onUpdate(transfer.hash, { status: 'complete', stellarHash, error: null });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not finish the transfer.';
       onUpdate(transfer.hash, {
         status: 'error',
-        error: `${message} If this transfer was already received on Stellar, the USDC is in your wallet.`,
+        error: error instanceof TxPendingError
+          ? message
+          : `${message} Your burn is safe; press Resume to try again.`,
       });
     } finally {
       setResuming(false);
     }
   };
+  const amountText = /^\d+(\.\d+)?$/.test(transfer.amount)
+    ? Number(transfer.amount).toLocaleString(undefined, { maximumFractionDigits: 6 })
+    : '—';
   return (
     <div className="flex items-start gap-3 well rounded-lg p-3.5">
       <div className="mt-0.5 shrink-0">
@@ -1153,11 +1263,11 @@ const TransferRow = ({ transfer, onUpdate }: { transfer: BridgeTransfer; onUpdat
           ? <CheckCircle2 size={16} className="text-brand-text" />
           : transfer.status === 'error'
             ? <AlertTriangle size={16} className="text-ember-text" />
-            : <Loader2 size={16} className="animate-spin text-brand-text" />}
+            : <Loader2 size={16} className={`${resuming ? 'animate-spin' : ''} text-brand-text`} />}
       </div>
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex items-center gap-1.5 text-sm font-medium">
-          <span className="tabular-nums">{Number(transfer.amount).toLocaleString(undefined, { maximumFractionDigits: 6 })}</span>
+          <span className="tabular-nums">{amountText}</span>
           <span>USDC</span><span className="text-muted-foreground">·</span>
           <span className="truncate text-muted-foreground">{transfer.sourceChainName} → Stellar</span>
         </div>
@@ -1167,7 +1277,7 @@ const TransferRow = ({ transfer, onUpdate }: { transfer: BridgeTransfer; onUpdat
             : transfer.status === 'forwarding'
               ? <span>Circle attested · awaiting Stellar signature</span>
               : transfer.status === 'attesting'
-                ? <span>Burn confirmed · Circle attesting</span>
+                ? <span>{transfer.error ?? 'Sent · waiting for the source chain and Circle'}</span>
                 : <span>{transfer.error ?? 'Transfer needs attention'}</span>}
           <span className="capitalize">· {transfer.mode}</span>
         </div>
@@ -1189,6 +1299,100 @@ const TransferRow = ({ transfer, onUpdate }: { transfer: BridgeTransfer; onUpdat
   );
 };
 
+/** Wall-clock time for event handlers (kept out of render). */
+const nowMs = () => Date.now();
+
+const EVM_TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+/** A base58 Solana signature (64 bytes encode to 87–88 characters). */
+const SOLANA_SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{86,88}$/;
+
+/**
+ * Track a burn this browser does not know about (sent from another device, a sped-up copy with a
+ * new hash, a record lost from storage) by its source chain and burn transaction hash. It then
+ * appears in Recent transfers, where Resume fetches Circle's attestation and finishes the mint.
+ */
+const ResumeByHash = ({
+  transfers,
+  onTracked,
+}: {
+  transfers: BridgeTransfer[];
+  onTracked: BridgeHistoryApi['track'];
+}) => {
+  const stellarWallet = useWallet();
+  const sources = knownCctpSources(NETWORK_KEY);
+  const [short, setShort] = useState(sources[0]?.short ?? '');
+  const [hash, setHash] = useState('');
+  const [note, setNote] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  const source = sources.find((s) => s.short === short);
+  const trimmed = hash.trim();
+  const validHash = source ? (isSolanaSource(source) ? SOLANA_SIGNATURE.test(trimmed) : EVM_TX_HASH.test(trimmed)) : false;
+  const add = () => {
+    if (!source || !validHash) {
+      setNote({ tone: 'error', text: source && isSolanaSource(source) ? 'Enter the Solana transaction signature of the burn.' : 'Enter the 0x… transaction hash of the burn (66 characters).' });
+      return;
+    }
+    const key = isSolanaSource(source) ? trimmed : trimmed.toLowerCase();
+    if (transfers.some((t) => t.hash.toLowerCase() === key.toLowerCase())) {
+      setNote({ tone: 'error', text: 'That transfer is already in Recent transfers.' });
+      return;
+    }
+    onTracked({
+      hash: key,
+      sourceChainShort: source.short,
+      sourceChainName: source.name,
+      // Read from Circle's attested message on Resume.
+      amount: '',
+      recipient: stellarWallet.address?.trim() ?? '',
+      environment: NETWORK_KEY,
+      mode: 'standard',
+      startedAt: nowMs(),
+      status: 'attesting',
+    });
+    setHash('');
+    setNote({ tone: 'success', text: 'Tracked. Press Resume on it in Recent transfers to finish it on Stellar.' });
+  };
+  return (
+    <div className="panel rounded-xl p-5">
+      <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
+        <RotateCcw size={16} className="text-brand-text" /> Resume a transfer by its burn transaction hash
+        <InfoTooltip content="For a burn this browser is not tracking: sent from another device, sped up in your wallet (a new hash), or cleared from this list. The USDC always goes to the Stellar address locked in the burn." />
+      </h3>
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+        <Select value={short} onValueChange={(value) => { setShort(value); setNote(null); }}>
+          <SelectTrigger className="h-10 sm:w-[170px]" aria-label="Source chain of the burn">
+            <span className="flex min-w-0 items-center gap-2">
+              {source && <NetworkIcon chainSymbol={source.short} size={18} />}
+              <span className="truncate text-sm">{source?.name ?? 'Source chain'}</span>
+            </span>
+          </SelectTrigger>
+          <SelectContent position="popper" sideOffset={4}>
+            {sources.map((item) => (
+              <SelectItem key={item.short} value={item.short} className="py-1.5">
+                <span className="flex items-center gap-2"><NetworkIcon chainSymbol={item.short} size={18} />{item.name}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Input
+          value={hash}
+          onChange={(event) => { setHash(event.target.value); setNote(null); }}
+          placeholder={source && isSolanaSource(source) ? 'Solana signature' : '0x… burn transaction hash'}
+          className="h-10 min-w-0 flex-1 font-mono text-xs"
+          spellCheck={false}
+          autoComplete="off"
+          aria-label="Burn transaction hash"
+        />
+        <Button variant="outline" className="h-10 shrink-0" onClick={add} disabled={!trimmed}>Track</Button>
+      </div>
+      {note && (
+        <div className="mt-2">
+          <InlineNotice tone={note.tone}>{note.text}</InlineNotice>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const TransferHistory = ({ transfers, onClear, onUpdate }: { transfers: BridgeTransfer[]; onClear: () => void; onUpdate: BridgeHistoryApi['update'] }) => {
   if (transfers.length === 0) return null;
   return (
@@ -1196,9 +1400,9 @@ const TransferHistory = ({ transfers, onClear, onUpdate }: { transfers: BridgeTr
       <div className="flex items-center justify-between">
         <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
           <History size={17} className="text-brand-text" /> Recent transfers
-          <InfoTooltip content="Each CCTP burn is tracked through Circle's attestation and the Stellar mint." />
+          <InfoTooltip content="Each CCTP burn is tracked from the moment it is sent, through Circle's attestation and the Stellar mint." />
         </h3>
-        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={onClear}>Clear</Button>
+        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={onClear} title="Clear finished and failed transfers (ones still in progress stay)">Clear</Button>
       </div>
       <div className="mt-4 space-y-2">{transfers.map((transfer) => <TransferRow key={transfer.hash} transfer={transfer} onUpdate={onUpdate} />)}</div>
     </div>
@@ -1208,10 +1412,23 @@ const TransferHistory = ({ transfers, onClear, onUpdate }: { transfers: BridgeTr
 const BridgeSection = () => {
   const { transfers, track, update, clear } = useBridgeHistory();
   const activeTransfers = transfers.filter((transfer) => transfer.environment === NETWORK_KEY);
+  const config = getCctpConfig(NETWORK_KEY);
+  const unavailable = config.disabled ?? (config.sources.length === 0 ? 'No source chain is configured for this build.' : null);
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-6"><BridgePanel onTracked={track} onTransferUpdate={update} /></div>
+        <div className="lg:col-span-6">
+          {unavailable ? (
+            <Card className="h-full rounded-xl">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><ArrowRightLeft size={16} className="text-brand-text" /> Bridge to Stellar</CardTitle>
+              </CardHeader>
+              <CardContent><InlineNotice tone="error">{unavailable}</InlineNotice></CardContent>
+            </Card>
+          ) : (
+            <BridgePanel onTracked={track} onTransferUpdate={update} />
+          )}
+        </div>
         <div className="space-y-6 lg:col-span-6">
           <div className="panel rounded-xl p-5">
             <h3 className="flex items-center gap-2 font-display text-[15px] font-medium tracking-[-0.015em]">
@@ -1225,6 +1442,7 @@ const BridgeSection = () => {
               Circle CCTP on Stellar <ExternalLink size={11} />
             </a>
           </div>
+          {!config.disabled && <ResumeByHash transfers={activeTransfers} onTracked={track} />}
           <TransferHistory
             transfers={activeTransfers}
             onClear={() => clear(NETWORK_KEY)}

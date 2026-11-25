@@ -1,3 +1,4 @@
+import { PendingJourneysBanner } from '@/components/dashboard/sections/BridgeJourney';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -351,6 +352,8 @@ export default function UstryDashboard() {
                   USTRY allocations and remain available.
                 </Banner>
               )}
+              {/* A USTRY transfer to or from another chain follows the user around until it is finished. */}
+              <PendingJourneysBanner section={nav.id} product="ustry" />
               <div className={cn('transition-opacity', error && 'opacity-60')}>{content}</div>
             </div>
           </div>

@@ -16,7 +16,9 @@ import { formatUsd } from '@/lib/soroban';
 import { vaultLockCard, vaultRedeemCard } from '@/lib/shareCard';
 import { NETWORK_KEY, VAULT_DEPLOYED } from '@/lib/config';
 import { useSeries } from '@/context/SeriesContext';
-import { openWithdrawalFor, useWithdrawals } from '@/lib/withdrawJourney';
+import { openWithdrawalFor, useWithdrawals, withdrawChains, withdrawConversionFor } from '@/lib/withdrawJourney';
+import { crossOut, vaultRoute } from '@/lib/crosschain-route';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { RedeemToChain, ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
 
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
@@ -90,6 +92,8 @@ const ReceiptRow = ({
   // idea why.
   const [phase, setPhase] = useState<'idle' | 'redeeming' | 'redeemed' | 'partial'>('idle');
   const [stillOwed, setStillOwed] = useState<bigint>(0n);
+  // The last Stellar redeem was refused or failed: the route strip shows where it stopped.
+  const [redeemFailed, setRedeemFailed] = useState(false);
 
   // A receipt can arrive already part-collected, from a previous session.
   const carriedOver = receipt.collected > 0n ? receipt.payout - receipt.collected : 0n;
@@ -97,8 +101,38 @@ const ReceiptRow = ({
   const isPartial = phase === 'partial' || (phase === 'idle' && carriedOver > 0n);
   const collectedSoFar = receipt.payout - outstanding;
 
+  // "How your funds move" for this receipt's redeem: into the Stellar wallet, or on through Circle
+  // to the chain picked in "Receive on" (after a Stellar DEX conversion where the vault pays a
+  // different USDC from Circle's, testnet only).
+  const dest = typeof receiveOn === 'number' ? withdrawChains().find((c) => c.chainId === receiveOn) : undefined;
+  const destShort = dest?.short ?? null;
+  const destName = dest?.name ?? null;
+  const convertOut = Boolean(withdrawConversionFor(NETWORK_KEY, activeSeries.contracts?.usdc ?? ''));
+  const route = useMemo(
+    () =>
+      destShort && destName
+        ? crossOut(vaultRoute('exit'), { short: destShort, name: destName }, convertOut)
+        : vaultRoute('exit'),
+    [destShort, destName, convertOut],
+  );
+  // A Stellar redeem is one signature, tracked here; a redeem to another chain is tracked by its
+  // withdrawal card above the receipts, so its strip stays a preview.
+  const progress: RouteProgress =
+    receiveOn !== 'stellar'
+      ? { state: 'idle' }
+      : phase === 'redeeming'
+        ? { state: 'running', step: 0 }
+        : phase === 'redeemed'
+          ? { state: 'done' }
+          : redeemFailed
+            ? { state: 'failed', step: 0 }
+            : { state: 'idle' };
+  // Only where a redeem can happen: a matured receipt with no withdrawal already working on it.
+  const showRoute = matured && !inFlight && (phase !== 'redeemed' || receiveOn === 'stellar');
+
   const handleRedeem = async () => {
     if (!address) return;
+    setRedeemFailed(false);
     setPhase('redeeming');
     // The transaction succeeding is not the receipt being paid — ask the contract rather than
     // assuming. The same answer decides the share card: only a payout that actually finished gets
@@ -114,6 +148,7 @@ const ReceiptRow = ({
     );
     if (!ok) {
       setPhase('idle');
+      setRedeemFailed(true);
       return;
     }
     setStillOwed(remaining);
@@ -131,98 +166,107 @@ const ReceiptRow = ({
   return (
     <div
       className={cn(
-        'flex flex-col gap-3 well rounded-lg p-3 transition-opacity sm:flex-row sm:items-center sm:justify-between',
+        'space-y-3 well rounded-lg p-3 transition-opacity',
         phase === 'redeemed' && 'opacity-50',
         isPartial && 'ring-1 ring-amber-500/40',
       )}
     >
-      <div className="flex items-center gap-3">
-        <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand-text">
-          <Lock size={16} />
-        </div>
-        <div className="space-y-0.5">
-          <div className="num text-[13.5px] font-medium">
-            {formatUsd(receipt.payout)}{' '}
-            <span className="text-xs font-medium text-muted-foreground">at maturity</span>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand-text">
+            <Lock size={16} />
           </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-            <span>#{receipt.receiptId}</span>
-            <span>{formatUsd(receipt.principal)} principal</span>
-            <span className="text-brand-text">+{formatUsd(coupon)} coupon</span>
-            <span>{bpsToPct(receipt.rateBps)}% fixed</span>
+          <div className="space-y-0.5">
+            <div className="num text-[13.5px] font-medium">
+              {formatUsd(receipt.payout)}{' '}
+              <span className="text-xs font-medium text-muted-foreground">at maturity</span>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+              <span>#{receipt.receiptId}</span>
+              <span>{formatUsd(receipt.principal)} principal</span>
+              <span className="text-brand-text">+{formatUsd(coupon)} coupon</span>
+              <span>{bpsToPct(receipt.rateBps)}% fixed</span>
+            </div>
+            {isPartial && (
+              <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-amber-600 dark:text-amber-500">
+                <span className="font-medium">Partly withdrawn.</span> We could only collect{' '}
+                {formatUsd(collectedSoFar)} of {formatUsd(receipt.payout)} right now — the lending pool
+                is short on available cash. The rest is safe and reserved for you. Redeem again later
+                to collect the remaining {formatUsd(outstanding)}.
+              </p>
+            )}
           </div>
-          {isPartial && (
-            <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-amber-600 dark:text-amber-500">
-              <span className="font-medium">Partly withdrawn.</span> We could only collect{' '}
-              {formatUsd(collectedSoFar)} of {formatUsd(receipt.payout)} right now — the lending pool
-              is short on available cash. The rest is safe and reserved for you. Redeem again later
-              to collect the remaining {formatUsd(outstanding)}.
-            </p>
-          )}
         </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {matured && !inFlight && phase !== 'redeemed' && (
-          <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy || phase === 'redeeming'} />
-        )}
-        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Clock size={12} />
-          {inFlight
-            ? 'Withdrawal in progress'
-            : phase === 'redeemed'
-            ? 'Redeemed'
-            : isPartial
-              ? 'Partly withdrawn'
-              : matured
-                ? 'Matured'
-                : fmtRelative(receipt.maturity, now)}
-        </span>
-        {/* The toast offers the card once, at the moment of the deposit. This is the way back to
-            it for as long as the position is open. */}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => share(vaultLockCard(receipt))}
-          title="Share this position"
-          aria-label="Share this position"
-        >
-          <Share2 size={14} />
-        </Button>
-        {matured && !inFlight && receiveOn !== 'stellar' && phase !== 'redeemed' ? (
-          <RedeemToChain
-            chainId={receiveOn}
-            receipt={receipt}
-            vault={vault}
-            vaultUsdc={activeSeries.contracts?.usdc ?? ''}
-            seriesId={activeSeries.id}
-            seriesName={activeSeries.name}
-            disabled={busy || !address || phase === 'redeeming'}
-          />
-        ) : (
-        <Button
-          size="sm"
-          disabled={busy || !matured || !address || phase === 'redeeming' || phase === 'redeemed' || Boolean(inFlight)}
-          onClick={handleRedeem}
-          className="h-8 gap-1.5 text-xs font-semibold"
-          title={redeemTitle}
-        >
-          {phase === 'redeeming' ? (
-            <Loader2 size={13} className="animate-spin" />
-          ) : phase === 'redeemed' ? (
-            <CheckCircle2 size={13} />
-          ) : (
-            <ShieldCheck size={13} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {matured && !inFlight && phase !== 'redeemed' && (
+            <ReceiveOnPicker value={receiveOn} onChange={(next) => { setReceiveOn(next); setRedeemFailed(false); }} disabled={busy || phase === 'redeeming'} />
           )}
-          {phase === 'redeeming'
-            ? 'Redeeming…'
-            : phase === 'redeemed'
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <Clock size={12} />
+            {inFlight
+              ? 'Withdrawal in progress'
+              : phase === 'redeemed'
               ? 'Redeemed'
               : isPartial
-                ? 'Collect rest'
-                : 'Redeem'}
-        </Button>
-        )}
+                ? 'Partly withdrawn'
+                : matured
+                  ? 'Matured'
+                  : fmtRelative(receipt.maturity, now)}
+          </span>
+          {/* The toast offers the card once, at the moment of the deposit. This is the way back to
+              it for as long as the position is open. */}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => share(vaultLockCard(receipt))}
+            title="Share this position"
+            aria-label="Share this position"
+          >
+            <Share2 size={14} />
+          </Button>
+          {matured && !inFlight && receiveOn !== 'stellar' && phase !== 'redeemed' ? (
+            <RedeemToChain
+              chainId={receiveOn}
+              receipt={receipt}
+              vault={vault}
+              vaultUsdc={activeSeries.contracts?.usdc ?? ''}
+              seriesId={activeSeries.id}
+              seriesName={activeSeries.name}
+              disabled={busy || !address || phase === 'redeeming'}
+            />
+          ) : (
+          <Button
+            size="sm"
+            disabled={busy || !matured || !address || phase === 'redeeming' || phase === 'redeemed' || Boolean(inFlight)}
+            onClick={handleRedeem}
+            className="h-8 gap-1.5 text-xs font-semibold"
+            title={redeemTitle}
+          >
+            {phase === 'redeeming' ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : phase === 'redeemed' ? (
+              <CheckCircle2 size={13} />
+            ) : (
+              <ShieldCheck size={13} />
+            )}
+            {phase === 'redeeming'
+              ? 'Redeeming…'
+              : phase === 'redeemed'
+                ? 'Redeemed'
+                : isPartial
+                  ? 'Collect rest'
+                  : 'Redeem'}
+          </Button>
+          )}
+        </div>
       </div>
+      {showRoute && (
+        <FundRoute
+          route={route}
+          progress={progress}
+          preview={Boolean(address) && (phase === 'idle' || phase === 'partial')}
+        />
+      )}
     </div>
   );
 };

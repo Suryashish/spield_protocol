@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import { ArrowDown, Loader2, Wallet, AlertTriangle, ShieldCheck, Lock, ArrowRight, TrendingUp } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from './AmountField';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { PayFromPicker, type PayFrom } from './VaultCrossChain';
 import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
 import { CrossChainMint, RedeemPyToChain } from './DepositCrossChain';
@@ -19,7 +20,9 @@ import { buildMintSteps, redeemPt } from '@/lib/v2adapters';
 import { fromBaseUnits, toBaseUnits, formatAmount } from '@/lib/soroban';
 import { mintCard, redeemParCard } from '@/lib/shareCard';
 import { setupSrPtTrustline } from '@/lib/horizon';
-import { NETWORK, VAULT_DEPLOYED, MARKET_DEPLOYED, MIN_MINT_BASE_UNITS } from '@/lib/config';
+import { NETWORK, NETWORK_KEY, VAULT_DEPLOYED, MARKET_DEPLOYED, MIN_MINT_BASE_UNITS } from '@/lib/config';
+import { crossOut, mintRoute } from '@/lib/crosschain-route';
+import { withdrawChains, withdrawConversionFor } from '@/lib/withdrawJourney';
 
 /**
  * Deposit panel — the protocol's primary action.
@@ -64,6 +67,29 @@ const DepositPanel = () => {
   // user's own wallet on another chain through Circle CCTP.
   const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
   const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
+  /** The "how your funds move" strip: which signature is in flight, or how the last one ended. */
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  // A new route (mode, source or destination): the last run's finished or failed strip no longer
+  // describes it.
+  const resetProgress = () => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
+  };
+  const endProgress = (ok: boolean, step: number) => {
+    if (ok) {
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
+    } else {
+      setProgress({ state: 'failed', step });
+    }
+  };
 
   const usdcBalance = fromBaseUnits(balances.usdc);
   const parsed = Number(amount);
@@ -106,6 +132,26 @@ const DepositPanel = () => {
   // Exact units for the cross-chain redemption, capped as above (PT after maturity, else PT and YT).
   const redeemUnits = mode === 'redeem' && amountValid && !overBalance ? toBaseUnits(amount) : 0n;
   const redeemUnitsCapped = redeemUnits > redeemCapUnits ? 0n : redeemUnits;
+
+  // "How your funds move". Mint: USDC wrapped into SR, then split into PT + YT (two signatures).
+  // Redeem/combine: one router call that burns PT (+ YT) and withdraws the USDC from Blend; to
+  // another chain, Circle CCTP then carries it there (after the testnet conversion into Circle's
+  // USDC, where the series pays another). A deposit from another chain draws its own strip.
+  const redeemTo = crossRedeem ? withdrawChains().find((s) => s.chainId === receiveOn) : undefined;
+  const redeemToShort = redeemTo?.short;
+  const redeemToName = redeemTo?.name;
+  const seriesUsdc = activeSeries.contracts?.usdc;
+  const redeemConvert = Boolean(seriesUsdc && withdrawConversionFor(NETWORK_KEY, seriesUsdc));
+  const route = useMemo(() => {
+    if (mode === 'deposit') return mintRoute('enter');
+    const exit = mintRoute('exit', matured);
+    return redeemToShort && redeemToName
+      ? crossOut(exit, { short: redeemToShort, name: redeemToName }, redeemConvert)
+      : exit;
+  }, [mode, matured, redeemToShort, redeemToName, redeemConvert]);
+  // Minting is closed once the series matures; a redemption to a chain this network cannot send to
+  // has no route to draw.
+  const showRoute = mode === 'deposit' ? !matured : !crossRedeem || Boolean(redeemTo);
 
   const cta = useMemo(() => {
     if (!isConnected) return 'Connect Wallet';
@@ -155,12 +201,15 @@ const DepositPanel = () => {
     }
     if (mode === 'redeem') {
       // One transaction either way — the engine reads expiry and burns one leg or two.
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+      setProgress({ state: 'running', step: 0 });
       const ok = await run(
         matured ? 'Redeem at par' : 'Combining PT + YT',
         () => redeemPt(address, 0, amount),
         // Redeeming at maturity is the payout. Combining early is only an exit.
         matured ? redeemParCard({ pt: toBaseUnits(amount) }) : undefined,
       );
+      endProgress(ok, 0);
       if (ok) setAmount('');
       return;
     }
@@ -176,11 +225,26 @@ const DepositPanel = () => {
     // under one toast with real progress, instead of a single spinner spanning two wallet prompts.
     const steps = await buildMintSteps(address, amount);
     if (!steps) return;
+    // The strip follows the signatures: wrap is signature 0 and the split 1. When the wallet
+    // already holds enough SR the wrap is skipped, so the one step left is the split.
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    const offset = 2 - steps.length;
+    let current = offset;
+    setProgress({ state: 'running', step: current });
+    const tracked = steps.map((st, i) => ({
+      ...st,
+      fn: () => {
+        current = i + offset;
+        setProgress({ state: 'running', step: current });
+        return st.fn();
+      },
+    }));
     const ok = await runSteps(
       'Deposit',
-      steps,
+      tracked,
       mintCard({ usdc: toBaseUnits(amount), maturity }),
     );
+    endProgress(ok, current);
     if (ok) setAmount('');
   };
 
@@ -219,6 +283,7 @@ const DepositPanel = () => {
               onClick={() => {
                 setMode(m);
                 setAmount('');
+                resetProgress();
               }}
               className={cn(
                 'rounded-md px-2 py-1.5 text-xs font-medium transition',
@@ -258,7 +323,7 @@ const DepositPanel = () => {
           // Pay with USDC on another chain: bridged in by Circle, then wrapped and minted on Stellar.
           <CrossChainMint
             chainId={payFrom as number}
-            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
+            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); resetProgress(); }} disabled={busy} />}
           />
         ) : (<>
         {/* Pay */}
@@ -268,7 +333,7 @@ const DepositPanel = () => {
             token={matured ? 'USDC' : undefined}
             tokenControl={matured
               ? undefined
-              : <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
+              : <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); resetProgress(); }} disabled={busy} />}
             value={amount}
             onChange={setAmount}
             balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
@@ -310,9 +375,16 @@ const DepositPanel = () => {
             label="You receive (USDC)"
             value={amountValid ? parsed.toLocaleString() : ''}
             // Redeem: into the Stellar wallet, or sent to the user's wallet on another chain.
-            tokenControl={<ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />}
+            tokenControl={<ReceiveOnPicker value={receiveOn} onChange={(next) => { setReceiveOn(next); resetProgress(); }} disabled={busy} />}
             hint={crossRedeem ? "Before Circle's fee: the exact amount is shown before you confirm" : undefined}
           />
+        )}
+
+        {/* How the funds move, and how many signatures that takes. Animates while previewing,
+            tracks a Stellar mint or redemption as it runs; a redemption to another chain is a
+            preview, its journey card below tracks the steps. */}
+        {showRoute && (
+          <FundRoute route={route} progress={progress} preview={amountValid && !overBalance} />
         )}
 
         {/* Summary: only what the fields above do not already say. */}

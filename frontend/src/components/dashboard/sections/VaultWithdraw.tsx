@@ -19,8 +19,10 @@ import { burnableUnits, fetchStellarSourceFeeBps, stellarBurnFee } from '@/lib/s
 import {
   createWithdrawal,
   cancelBeforeExit,
+  isUstrySource,
   isWithdrawOpen,
   keepPtAndContinue,
+  closeUstryBeforeSend,
   type WithdrawSource,
   pastPointOfNoReturn,
   useWithdrawals,
@@ -29,8 +31,9 @@ import {
   withdrawStore,
   type WithdrawJourney,
 } from '@/lib/withdrawJourney';
-import { advanceWithdrawal, isWithdrawRunning, subscribeWithdrawRunning, type EvmHandle } from '@/lib/withdrawJourneyRunner';
+import { advanceWithdrawal, isWithdrawRunning, keepUstryInWalletChecked, subscribeWithdrawRunning, type EvmHandle } from '@/lib/withdrawJourneyRunner';
 import { NetworkIcon } from './networkIcons';
+import { MIN_CROSS_OUT_UNITS, MIN_STELLAR_XLM, TOO_SMALL_TO_SEND } from '@/lib/crosschain-route';
 
 /**
  * Redeem a fixed-rate receipt to another chain: the "Receive on" picker beside Redeem, the
@@ -41,7 +44,7 @@ import { NetworkIcon } from './networkIcons';
  */
 
 /** XLM the Stellar wallet should keep spendable for the redeem, approve and send fees. */
-const MIN_WITHDRAW_XLM = 3;
+const MIN_WITHDRAW_XLM = MIN_STELLAR_XLM;
 
 export type ReceiveOn = 'stellar' | number;
 
@@ -157,7 +160,10 @@ export const RedeemToChain = ({
       if (owed <= 0n) throw new Error('This receipt has nothing left to redeem.');
       const ready = await receiveReadiness(stellar.address, CCTP_USDC[NETWORK_KEY]);
       if (!ready.exists) throw new Error('Your Stellar account is not activated.');
-      if (conversion && !ready.hasTrustline) throw new Error('Add a USDC (Circle) trustline to your Stellar wallet first: the vault’s USDC is converted into it before sending.');
+      // Circle's burn on Stellar spends Circle USDC: the trustline is needed on every network.
+      if (!ready.hasTrustline) throw new Error(conversion
+        ? 'Add a USDC (Circle) trustline to your Stellar wallet first: the vault’s USDC is converted into it before sending.'
+        : 'Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is sent to the other chain from it.');
       if (ready.spendableXlm < MIN_WITHDRAW_XLM) throw new Error(`Keep at least ${MIN_WITHDRAW_XLM} spendable XLM in your Stellar wallet for the Stellar signatures.`);
       let sendable = owed;
       if (conversion) {
@@ -168,7 +174,9 @@ export const RedeemToChain = ({
       const burn = burnableUnits(sendable);
       if (burn <= 0n) throw new Error('This amount is too small to send.');
       const { fee } = stellarBurnFee(burn, await fetchStellarSourceFeeBps(getCctpConfig(NETWORK_KEY), chain.domain));
-      setReview({ owed, burn, fee, arrives: (burn - fee) / 10n });
+      const arrives = (burn - fee) / 10n;
+      if (arrives < MIN_CROSS_OUT_UNITS) throw new Error(TOO_SMALL_TO_SEND);
+      setReview({ owed, burn, fee, arrives });
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not check the withdrawal.');
     } finally {
@@ -243,7 +251,7 @@ export const RedeemToChain = ({
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Receipt #{receipt.receiptId} pays</span><b>{formatTokenUnits(review.owed, 7, 4)} USDC</b></div>
                   {conversion && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Converted on Stellar</span><b>1-for-1, at least 99%</b></div>}
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Circle fee</span><b>{formatTokenUnits(review.fee, 7, 4)} USDC</b></div>
-                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 4)} USDC</b></div>
+                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 6)} USDC</b></div>
                 </div>
                 <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
                   You sign on Stellar to redeem{conversion ? ', convert' : ''}, approve and send, then once on {chain?.name} to receive
@@ -266,7 +274,7 @@ export const RedeemToChain = ({
 // ── Progress cards ───────────────────────────────────────────────────────────────────────────────
 
 type StepState = 'done' | 'active' | 'waiting' | 'pending' | 'failed';
-const ORDER = ['removing', 'exitingPt', 'redeeming', 'converting', 'approving', 'burning', 'attesting', 'receiving', 'complete'] as const;
+const ORDER = ['removing', 'exitingPt', 'redeeming', 'swapping', 'converting', 'approving', 'burning', 'attesting', 'receiving', 'complete'] as const;
 
 const StepIcon = ({ state }: { state: StepState }) =>
   state === 'done' ? <CheckCircle2 size={15} className="text-brand-text" />
@@ -280,14 +288,43 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
   const running = useSyncExternalStore(subscribeWithdrawRunning, () => isWithdrawRunning(j.id), () => false);
   const { src, handle } = useEvmHandle(j.destChainId);
   const open = isWithdrawOpen(j);
-  const stellarStage = ['removing', 'exitingPt', 'redeeming', 'converting', 'approving', 'burning'].includes(j.stage);
+  const stellarStage = ['removing', 'exitingPt', 'redeeming', 'swapping', 'converting', 'approving', 'burning'].includes(j.stage);
   const needsStellar = open && stellarStage && stellar.address !== j.recipient;
   const needsEvm = open && j.stage === 'receiving' && !handle;
 
-  const lpMatured = (j.expiry ?? 0) * 1000 <= j.startedAt;
+  // Redeem (after maturity) or sell / combine (before it), as the runner decides: by when the PT
+  // exit actually ran, or by now while it has not run yet. A journey started before maturity that
+  // exits after it redeems, so its card must say so.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const exitPending = open && !j.ptExitStartedAt && j.expiry != null;
+  useEffect(() => {
+    if (!exitPending) return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, [exitPending]);
+  const lpMatured = (j.expiry ?? 0) * 1000 <= (j.ptExitStartedAt ?? nowMs);
   const amt7 = (u: string | null | undefined) => formatTokenUnits(BigInt(u ?? '0'), 7, 4);
+  const ustry = isUstrySource(j.source);
+  const swapStep = { key: 'swapping' as const, label: 'Swap the USTRY for USDC', sub: 'On the Stellar exchange, checked against the NAV · you sign on Stellar' };
   const steps: { key: WithdrawJourney['stage']; label: string; sub: string }[] = [
-    ...(j.source === 'lp'
+    ...(j.source === 'ustryUnwrap'
+      ? [{ key: 'redeeming' as const, label: `Unwrap ${amt7(j.srShares)} sUSTRY into USTRY`, sub: 'One for one · you sign on Stellar' }, swapStep]
+      : j.source === 'ustryCombine'
+        ? [{ key: 'exitingPt' as const, label: lpMatured ? `Redeem ${amt7(j.ptOutUnits)} PT for USTRY` : `Combine ${amt7(j.ptOutUnits)} PT + YT into USTRY`, sub: 'At the series · you sign on Stellar' }, swapStep]
+      : j.source === 'ustrySellPt'
+        ? [{ key: 'exitingPt' as const, label: lpMatured ? `Redeem ${amt7(j.ptOutUnits)} PT for USTRY` : `Sell ${amt7(j.ptOutUnits)} PT for USTRY`, sub: 'At least 99% of the quote · you sign on Stellar' }, swapStep]
+      : j.source === 'ustrySellYt'
+        ? [{ key: 'exitingPt' as const, label: `Sell ${amt7(j.ptOutUnits)} YT for USTRY`, sub: 'At least 99% of the quote · you sign on Stellar' }, swapStep]
+      : j.source === 'ustryLpRemove'
+        ? [
+            { key: 'removing' as const, label: `Remove ${amt7(j.lpShares)} LP shares`, sub: 'Into PT + USTRY · you sign on Stellar' },
+            ...(j.ptExit === 'usdc'
+              ? [{ key: 'exitingPt' as const, label: lpMatured ? 'Redeem the PT for USTRY' : 'Sell the PT for USTRY', sub: 'At least 99% of the quote · you sign on Stellar' }]
+              : []),
+            swapStep,
+          ]
+      : []),
+    ...(ustry ? [] : j.source === 'lp'
       ? [
           { key: 'removing' as const, label: `Remove ${formatTokenUnits(BigInt(j.lpShares ?? '0'), 7, 4)} LP shares`, sub: 'Into PT + SR · you sign on Stellar' },
           ...(j.ptExit === 'usdc'
@@ -325,7 +362,20 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
   const go = (acceptPtPrice = false) => void advanceWithdrawal(j.id, { evm: handle, acceptPtPrice });
   // A PT sale paused on a worse price carries a marker; the text after it is what the user reads.
   const ptPricePause = open && j.stage === 'exitingPt' && (j.error ?? '').startsWith('PT_PRICE:');
-  const errorText = ptPricePause ? j.error!.slice('PT_PRICE:'.length) : j.error;
+  // USTRY: liquidity's PT side cannot leave right now (not final, market closed, ...): keep it.
+  const ptKeepPause = open && j.stage === 'exitingPt' && (j.error ?? '').startsWith('PT_KEEP:');
+  // USTRY: the swap into USDC cannot go now; the USTRY can be kept on Stellar instead.
+  const swapPause = open && j.stage === 'swapping' && (j.error ?? '').startsWith('USTRY_SWAP:');
+  // USTRY: nothing (or too much) left to send before the burn: the journey can be closed.
+  const closePause = open && (j.stage === 'approving' || j.stage === 'burning') && (j.error ?? '').startsWith('USTRY_CLOSE:');
+  const marker = ['PT_PRICE:', 'PT_KEEP:', 'USTRY_SWAP:', 'USTRY_CLOSE:'].find((p) => (j.error ?? '').startsWith(p));
+  const errorText = marker ? j.error!.slice(marker.length) : j.error;
+  // A USTRY exit paused before its first step started can be cancelled (nothing has moved).
+  const ustryCancellable = open && ustry && !!j.error && !marker && !j.ustryUnits && (
+    (j.source === 'ustryUnwrap' && j.stage === 'redeeming' && !j.actionStartedAt) ||
+    (j.source === 'ustryLpRemove' && j.stage === 'removing' && !j.removeStartedAt) ||
+    (j.source !== 'ustryUnwrap' && j.source !== 'ustryLpRemove' && j.stage === 'exitingPt' && !j.ptExitStartedAt)
+  );
   const stellarExplorer = (h: string) => `${NETWORK.explorer}/tx/${h}`;
 
   return (
@@ -333,7 +383,12 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-medium">
-            {j.source === 'sr' ? 'SR'
+            {j.source === 'ustryUnwrap' ? `sUSTRY · ${j.seriesName}`
+              : j.source === 'ustryCombine' ? `PT${lpMatured ? '' : ' + YT'} · ${j.seriesName}`
+              : j.source === 'ustrySellPt' ? `PT · ${j.seriesName}`
+              : j.source === 'ustrySellYt' ? `YT · ${j.seriesName}`
+              : j.source === 'ustryLpRemove' ? `Liquidity · ${j.seriesName}`
+              : j.source === 'sr' ? 'SR'
               : j.source === 'lp' ? `Liquidity · ${j.seriesName}`
               : j.source === 'redeemPy' ? `PT${lpMatured ? '' : ' + YT'} · ${j.seriesName}`
               : j.source === 'sellPt' ? `PT · ${j.seriesName}`
@@ -341,7 +396,7 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
               : `Receipt #${j.receiptId} · ${j.seriesName}`} → {j.destChainName}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            {j.source && j.source !== 'receipt' && j.source !== 'sr' ? '≈ ' : ''}{formatTokenUnits(BigInt(j.expectedPayout), 7, 4)} USDC{j.source === 'lp' && j.ptExit === 'keep' ? ' (SR side; PT stays on Stellar)' : ''} · to {shortenAddress(j.destAddress, 6, 4)}
+            {j.source && j.source !== 'receipt' && j.source !== 'sr' ? '≈ ' : ''}{formatTokenUnits(BigInt(j.expectedPayout), 7, 4)} USDC{j.source === 'lp' && j.ptExit === 'keep' ? ' (SR side; PT stays on Stellar)' : j.source === 'ustryLpRemove' && j.ptExit === 'keep' ? ' (USTRY side; PT stays on Stellar)' : ''} · to {shortenAddress(j.destAddress, 6, 4)}
           </div>
         </div>
         {!open && (
@@ -366,7 +421,19 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
       </ol>
       {!open && j.cancelled && (
         <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
-          Cancelled before anything was sold. Your {j.source === 'sellYt' ? 'YT' : 'PT'} stays in your Stellar wallet.
+          {ustry
+            ? `Cancelled before anything moved. Your ${j.source === 'ustryUnwrap' ? 'sUSTRY' : j.source === 'ustryLpRemove' ? 'liquidity' : j.source === 'ustrySellYt' ? 'YT' : j.source === 'ustryCombine' ? 'PT and YT' : 'PT'} stays in your Stellar wallet.`
+            : `Cancelled before anything was sold. Your ${j.source === 'sellYt' ? 'YT' : 'PT'} stays in your Stellar wallet.`}
+        </p>
+      )}
+      {!open && j.closedUnsent && (
+        <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
+          Closed before sending. Whatever is left of it stays in your Stellar wallet.
+        </p>
+      )}
+      {!open && j.keptUstry && (
+        <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
+          Stopped before the swap. Your {formatTokenUnits(BigInt(j.ustryUnits ?? '0'), 7, 4)} USTRY stays in your Stellar wallet.
         </p>
       )}
       {!open && j.mintedUnits && (
@@ -378,12 +445,24 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
       {ptPricePause && !running && !needsStellar && (
         <div className="flex gap-1.5">
           <Button size="sm" variant="outline" className="flex-1" onClick={() => go(true)}>Sell at the new price</Button>
-          {j.source === 'lp' ? (
+          {j.source === 'lp' || j.source === 'ustryLpRemove' ? (
             <Button size="sm" variant="outline" className="flex-1" onClick={() => { keepPtAndContinue(j.id); go(); }}>Keep the PT</Button>
           ) : (
-            <Button size="sm" variant="outline" className="flex-1" onClick={() => cancelBeforeExit(j.id)}>Cancel, keep my {j.source === 'sellYt' ? 'YT' : 'PT'}</Button>
+            <Button size="sm" variant="outline" className="flex-1" onClick={() => cancelBeforeExit(j.id)}>Cancel, keep my {j.source === 'sellYt' || j.source === 'ustrySellYt' ? 'YT' : 'PT'}</Button>
           )}
         </div>
+      )}
+      {ptKeepPause && !running && !needsStellar && (
+        <Button size="sm" variant="outline" className="w-full" onClick={() => { keepPtAndContinue(j.id); go(); }}>Keep the PT, send the USTRY side</Button>
+      )}
+      {swapPause && !running && !needsStellar && (
+        <Button size="sm" variant="outline" className="w-full" onClick={() => void keepUstryInWalletChecked(j.id)}>Keep the USTRY on Stellar</Button>
+      )}
+      {closePause && !running && !needsStellar && (
+        <Button size="sm" variant="outline" className="w-full" onClick={() => closeUstryBeforeSend(j.id)}>Close, keep what is left on Stellar</Button>
+      )}
+      {ustryCancellable && !running && !needsStellar && (
+        <Button size="sm" variant="ghost" className="w-full" onClick={() => cancelBeforeExit(j.id)}>Cancel, nothing has moved</Button>
       )}
       {open && pastPointOfNoReturn(j) && j.stage !== 'complete' && (
         <p className="text-[11px] text-muted-foreground">The USDC has left Stellar and can only be minted to {shortenAddress(j.destAddress, 6, 4)} on {j.destChainName}.</p>
@@ -408,6 +487,7 @@ export const WithdrawCard = ({ journey: j }: { journey: WithdrawJourney }) => {
         {j.removeHash && <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={stellarExplorer(j.removeHash)}>Remove <ExternalLink size={10} /></a>}
         {j.ptExitHash && <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={stellarExplorer(j.ptExitHash)}>PT <ExternalLink size={10} /></a>}
         {j.redeemHash && <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={stellarExplorer(j.redeemHash)}>{j.source === 'receipt' || !j.source ? 'Redeem' : 'Unwrap'} <ExternalLink size={10} /></a>}
+        {j.swapHash && <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={stellarExplorer(j.swapHash)}>Swap <ExternalLink size={10} /></a>}
         {j.burnHash && <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={stellarExplorer(j.burnHash)}>Send <ExternalLink size={10} /></a>}
         {j.receiveHash && <a className="inline-flex items-center gap-1 text-brand-text hover:text-foreground" target="_blank" rel="noreferrer" href={`${j.destExplorer}${j.receiveHash}`}>Receive <ExternalLink size={10} /></a>}
       </div>
@@ -423,6 +503,11 @@ const W_TITLE: Record<WithdrawSource, string> = {
   redeemPy: 'Redemptions sent to other chains',
   sellPt: 'Sales sent to other chains',
   sellYt: 'Sales sent to other chains',
+  ustryUnwrap: 'Unwraps to other chains',
+  ustryCombine: 'Redemptions sent to other chains',
+  ustrySellPt: 'Sales sent to other chains',
+  ustrySellYt: 'Sales sent to other chains',
+  ustryLpRemove: 'Liquidity sent to other chains',
 };
 const W_WHAT: Record<WithdrawSource, string> = {
   receipt: 'redeems a receipt',
@@ -431,6 +516,11 @@ const W_WHAT: Record<WithdrawSource, string> = {
   redeemPy: 'redeems PT (+ YT) at face',
   sellPt: 'sells on the market',
   sellYt: 'sells on the market',
+  ustryUnwrap: 'unwraps sUSTRY, swaps the USTRY for USDC',
+  ustryCombine: 'redeems PT (+ YT) for USTRY, swaps it for USDC',
+  ustrySellPt: 'sells PT for USTRY, swaps it for USDC',
+  ustrySellYt: 'sells YT for USTRY, swaps it for USDC',
+  ustryLpRemove: 'removes liquidity, swaps the USTRY for USDC',
 };
 
 /** Withdrawals for one source, or several (Markets lists PT and YT sales together). */

@@ -113,6 +113,11 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
   // React Strict Mode re-runs mount effects in development. Remembering the
   // account avoids starting a duplicate full on-chain scan for the same mount.
   const initialLoadKey = useRef<string | null>(null);
+  // Whether the wallet state on screen is the last *good* answer rather than a current one. It
+  // outlives the load that set it: the background poll skips wallet reads, so without this a poll
+  // would clear the error and leave, say, an empty receipt list from a failed first load looking
+  // like a real "No receipts yet". While it is set, the poll re-reads the wallet so it recovers.
+  const walletStale = useRef(false);
 
   const load = useCallback(
     async (isInitial: boolean, includeWallet = true) => {
@@ -126,16 +131,25 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
       }
       if (isInitial) setLoading(true);
       else setRefreshing(true);
-      setError(null);
+      // `error` is settled when this load finishes, not cleared here: clearing it up front made the
+      // stale banner blink off for the length of every background poll.
       try {
         // Protocol-wide reads always run; wallet-specific reads only when connected.
-        const [solv, mat, isPaused, vStats, mStats] = await Promise.all([
-          getSolvency().catch(() => null),
-          getMaturity().catch(() => null),
-          getPaused().catch(() => false),
-          getVaultStats().catch(() => null),
-          getMarketStats().catch(() => null),
+        //
+        // The read helpers resolve a real answer (including "nothing here") and THROW when they
+        // could not ask the chain. A throw keeps the previous value, exactly like the wallet reads
+        // below: resolving `null`/`false` here used to blank the solvency card, the pool and the
+        // vault, and report "not paused", on every throttled refresh.
+        const [solvR, matR, pausedR, vStatsR, mStatsR] = await Promise.allSettled([
+          getSolvency(),
+          getMaturity(),
+          getPaused(),
+          getVaultStats(),
+          getMarketStats(),
         ]);
+        const protocolReadFailed = [solvR, matR, pausedR, vStatsR, mStatsR].some(
+          (r) => r.status === 'rejected',
+        );
 
         if (id !== reqId.current || getActiveSeriesId() !== activeSeriesId) return;
 
@@ -150,7 +164,8 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
         let nextReceipts: Receipt[] | undefined;
         let nextLp: LpPosition | null | undefined;
         let anyWalletReadFailed = false;
-        if (isConnected && address && includeWallet) {
+        const readWallet = includeWallet || walletStale.current;
+        if (isConnected && address && readWallet) {
           const [posR, balR, tlR, rcptR, lpR] = await Promise.allSettled([
             getOwnerPositions(address),
             getWalletBalances(address),
@@ -178,21 +193,31 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
         }
 
         if (id !== reqId.current) return; // a newer load superseded us
-        setSolvency(solv);
-        setMaturity(mat);
-        setPaused(isPaused);
-        setVaultStats(vStats);
-        setMarketStats(mStats);
-        // Only overwrite wallet state when the read actually succeeded.
+        // Only overwrite state when the read actually succeeded.
+        if (solvR.status === 'fulfilled') setSolvency(solvR.value);
+        if (matR.status === 'fulfilled') setMaturity(matR.value);
+        if (pausedR.status === 'fulfilled') setPaused(pausedR.value);
+        if (vStatsR.status === 'fulfilled') setVaultStats(vStatsR.value);
+        if (mStatsR.status === 'fulfilled') setMarketStats(mStatsR.value);
         if (nextPositions !== undefined) setPositions(nextPositions);
         if (nextBalances !== undefined) setBalances(nextBalances);
         if (nextTrustlines !== undefined) setTrustlines(nextTrustlines);
         if (nextReceipts !== undefined) setReceipts(nextReceipts);
         if (nextLp !== undefined) setLpPosition(nextLp);
-        if (anyWalletReadFailed) {
+        // A load that read the wallet settles its staleness; one that skipped it leaves it as is.
+        if (!isConnected) walletStale.current = false;
+        else if (isConnected && address && readWallet) walletStale.current = anyWalletReadFailed;
+        if (walletStale.current) {
           setError('Some wallet data failed to load; showing the last known values.');
+        } else if (protocolReadFailed) {
+          setError('Some protocol data failed to load; showing the last known values.');
+        } else {
+          setError(null);
         }
-        setLastUpdated(Date.now());
+        // Not after a failed protocol read: the charts sample on this stamp, and they must not
+        // record the previous load's numbers as a fresh point. (Wallet staleness is carried by
+        // `error`/`stale` above; the protocol numbers on screen are current either way.)
+        if (!protocolReadFailed) setLastUpdated(Date.now());
       } catch (err) {
         if (id === reqId.current) {
           setError(err instanceof Error ? err.message : 'Failed to read protocol state.');
@@ -213,6 +238,8 @@ export const ProtocolProvider = ({ children }: { children: ReactNode }) => {
     if (initialLoadKey.current === key) return;
     initialLoadKey.current = key;
     // Clear previous series state so old values don't flicker
+    walletStale.current = false;
+    setError(null);
     setPositions([]);
     setReceipts([]);
     setVaultStats(null);

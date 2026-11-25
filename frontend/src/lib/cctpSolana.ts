@@ -1,20 +1,29 @@
 import {
+  ComputeBudgetProgram,
   Connection,
   Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
+  TransactionExpiredBlockheightExceededError,
   TransactionInstruction,
   type SendOptions,
 } from '@solana/web3.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
 import {
+  BurnPendingError,
   CCTP_DESTINATION_DOMAIN,
+  SOURCE_TX_DROP_AFTER_MS,
+  assertCctpEnabled,
   buildStellarForwarderHookData,
+  getEvmTxStatus,
+  isSolanaSource,
   isValidStellarRecipient,
   type CctpConfig,
+  type CctpSource,
   type SolanaCctpSource,
+  type SourceTxStatus,
 } from './cctp';
 
 export const SOLANA_TOKEN_MESSENGER_MINTER_V2 = new PublicKey(
@@ -93,8 +102,19 @@ const u64le = (value: bigint): Uint8Array => {
 const pda = (programId: PublicKey, ...seeds: Uint8Array[]): PublicKey =>
   PublicKey.findProgramAddressSync(seeds.map((seed) => seed as Buffer), programId)[0];
 
-export const createSolanaConnection = (source: SolanaCctpSource): Connection =>
-  new Connection(source.rpcUrl, 'confirmed');
+/**
+ * A connection to the source's configured RPC, with its WebSocket endpoint passed explicitly so
+ * signature confirmations use the same provider (web3.js would otherwise derive one itself).
+ */
+export const createSolanaConnection = (source: SolanaCctpSource): Connection => {
+  if (!source.rpcUrl) {
+    throw new Error(`No ${source.name} RPC is configured for this build, so Solana is unavailable.`);
+  }
+  return new Connection(source.rpcUrl, {
+    commitment: 'confirmed',
+    wsEndpoint: source.wsUrl || undefined,
+  });
+};
 
 const assertSolanaNetwork = async (
   connection: Connection,
@@ -151,6 +171,7 @@ export const buildSolanaBurnInstruction = ({
   maxFee: bigint;
   finalityThreshold: number;
 }): TransactionInstruction => {
+  assertCctpEnabled(config);
   if (!StrKey.isValidContract(config.forwarder)) {
     throw new Error('The configured Stellar CCTP Forwarder is invalid.');
   }
@@ -232,6 +253,33 @@ export const buildSolanaBurnInstruction = ({
   });
 };
 
+/**
+ * Priority fee for the burn, in micro-lamports per compute unit. The burn sets no compute-unit
+ * limit, so this applies to Solana's default 200k CU: the floor adds 0.000004 SOL, the cap
+ * 0.0002 SOL. Within that band it follows the recent fees paid on the accounts the burn writes.
+ */
+export const SOLANA_PRIORITY_FEE_FLOOR = 20_000;
+export const SOLANA_PRIORITY_FEE_CAP = 1_000_000;
+
+const solanaPriorityFee = async (connection: Connection, writable: PublicKey[]): Promise<number> => {
+  try {
+    const recent = await connection.getRecentPrioritizationFees({ lockedWritableAccounts: writable });
+    const fees = recent.map((r) => r.prioritizationFee).filter((f) => f > 0).sort((a, b) => a - b);
+    const median = fees.length ? fees[Math.floor(fees.length / 2)] : 0;
+    return Math.min(SOLANA_PRIORITY_FEE_CAP, Math.max(SOLANA_PRIORITY_FEE_FLOOR, median));
+  } catch {
+    return SOLANA_PRIORITY_FEE_FLOOR;
+  }
+};
+
+/**
+ * Size of the `MessageSent` event account the burn creates (rent paid by the sender): the Anchor
+ * discriminator, rent payer, creation time and the message vector (header 148 + burn body 228 +
+ * forwarder hook), plus a little slack so the balance check never undershoots.
+ */
+export const solanaEventAccountBytes = (hookLength: number): number =>
+  8 + 32 + 8 + 4 + 148 + 228 + hookLength + 16;
+
 const prepareSolanaBurn = async ({
   connection,
   ...params
@@ -241,28 +289,85 @@ const prepareSolanaBurn = async ({
   await assertSolanaNetwork(connection, params.source);
   const eventAccount = Keypair.generate();
   const instruction = buildSolanaBurnInstruction({ ...params, eventAccount: eventAccount.publicKey });
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const writable = instruction.keys
+    .filter((k) => k.isWritable && !k.isSigner)
+    .map((k) => k.pubkey);
+  const [{ blockhash, lastValidBlockHeight }, microLamports] = await Promise.all([
+    connection.getLatestBlockhash('confirmed'),
+    solanaPriorityFee(connection, writable),
+  ]);
   const transaction = new Transaction({
     feePayer: params.owner,
     blockhash,
     lastValidBlockHeight,
-  }).add(instruction);
+  })
+    .add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports }))
+    .add(instruction);
   transaction.partialSign(eventAccount);
   return { transaction, eventAccount };
 };
 
+/**
+ * Everything the burn costs in SOL: the network fee (both signatures + the priority fee) and the
+ * rent of the event account the burn creates. `burnCost` is their sum, the amount the wallet must
+ * hold for the burn to go through.
+ */
 export const estimateSolanaBurnFee = async (
   params: Omit<Parameters<typeof buildSolanaBurnInstruction>[0], 'eventAccount'>,
-): Promise<{ burnCost: bigint; nativeBalance: bigint }> => {
+): Promise<{ burnCost: bigint; networkFee: bigint; eventRent: bigint; nativeBalance: bigint }> => {
   const connection = createSolanaConnection(params.source);
   const { transaction } = await prepareSolanaBurn({ connection, ...params });
-  const [estimatedFee, nativeBalance] = await Promise.all([
+  const hookLength = (buildStellarForwarderHookData(params.recipient).length - 2) / 2;
+  const [estimatedFee, eventRent, nativeBalance] = await Promise.all([
     transaction.getEstimatedFee(connection),
+    connection.getMinimumBalanceForRentExemption(solanaEventAccountBytes(hookLength), 'confirmed'),
     connection.getBalance(params.owner, 'confirmed'),
   ]);
   if (estimatedFee === null) throw new Error('Solana could not estimate the burn fee.');
-  return { burnCost: BigInt(estimatedFee), nativeBalance: BigInt(nativeBalance) };
+  return {
+    burnCost: BigInt(estimatedFee) + BigInt(eventRent),
+    networkFee: BigInt(estimatedFee),
+    eventRent: BigInt(eventRent),
+    nativeBalance: BigInt(nativeBalance),
+  };
 };
+
+/**
+ * What Solana says about a burn signature: `success` once confirmed, `failed` when it executed with
+ * an error, `pending` while only processed, `dropped` when unknown more than
+ * {@link SOURCE_TX_DROP_AFTER_MS} after `sentAtMs` (its blockhash expired long before), `unknown`
+ * otherwise or when the RPC cannot be read. Never throws.
+ */
+export const getSolanaSignatureStatus = async (
+  source: SolanaCctpSource,
+  signature: string,
+  sentAtMs: number,
+  nowMs = Date.now(),
+): Promise<SourceTxStatus> => {
+  if (!source.rpcUrl) return 'unknown';
+  try {
+    const { value } = await createSolanaConnection(source)
+      .getSignatureStatus(signature, { searchTransactionHistory: true });
+    if (!value) return nowMs - sentAtMs > SOURCE_TX_DROP_AFTER_MS ? 'dropped' : 'unknown';
+    if (value.err) return 'failed';
+    return value.confirmationStatus === 'confirmed' || value.confirmationStatus === 'finalized'
+      ? 'success'
+      : 'pending';
+  } catch {
+    return 'unknown';
+  }
+};
+
+/** {@link getSolanaSignatureStatus} or `getEvmTxStatus`, by the source's family. Never throws. */
+export const getSourceBurnStatus = (
+  source: CctpSource,
+  hash: string,
+  sentAtMs: number,
+  nowMs = Date.now(),
+): Promise<SourceTxStatus> =>
+  isSolanaSource(source)
+    ? getSolanaSignatureStatus(source, hash, sentAtMs, nowMs)
+    : getEvmTxStatus(source, hash, sentAtMs, nowMs);
 
 export const sendSolanaBurn = async ({
   provider,
@@ -273,6 +378,7 @@ export const sendSolanaBurn = async ({
   recipient,
   maxFee,
   finalityThreshold,
+  onSubmitted,
 }: {
   provider: SolanaWalletProvider;
   config: CctpConfig;
@@ -282,6 +388,8 @@ export const sendSolanaBurn = async ({
   recipient: string;
   maxFee: bigint;
   finalityThreshold: number;
+  /** The burn signature as soon as it is sent, BEFORE the confirmation wait. */
+  onSubmitted?: (signature: string) => void;
 }): Promise<string> => {
   const owner = new PublicKey(ownerAddress);
   if (provider.publicKey && !provider.publicKey.equals(owner)) {
@@ -338,11 +446,35 @@ export const sendSolanaBurn = async ({
       signature = await sendWithInjectedPhantom(fallbackPhantom);
     }
   }
-  const confirmation = await connection.confirmTransaction({
-    signature,
-    blockhash: transaction.recentBlockhash!,
-    lastValidBlockHeight: transaction.lastValidBlockHeight!,
-  }, 'confirmed');
+  onSubmitted?.(signature);
+  let confirmation: Awaited<ReturnType<Connection['confirmTransaction']>>;
+  try {
+    confirmation = await connection.confirmTransaction({
+      signature,
+      blockhash: transaction.recentBlockhash!,
+      lastValidBlockHeight: transaction.lastValidBlockHeight!,
+    }, 'confirmed');
+  } catch (error) {
+    // The wait failed (socket closed, RPC timeout, blockhash window passed): ask for the outcome.
+    const status = await connection
+      .getSignatureStatus(signature, { searchTransactionHistory: true })
+      .then((r) => r.value)
+      .catch(() => undefined);
+    if (status?.err) {
+      throw new Error(`Solana CCTP burn failed: ${JSON.stringify(status.err)}`, { cause: error });
+    }
+    if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) {
+      return signature;
+    }
+    if (error instanceof TransactionExpiredBlockheightExceededError && status === null) {
+      // Its blockhash expired and Solana has no record of it: it can never be included.
+      throw new Error(
+        'The Solana send expired before it was included. Nothing left your wallet; you can try again.',
+        { cause: error },
+      );
+    }
+    throw new BurnPendingError(signature, source.name);
+  }
   if (confirmation.value.err) {
     throw new Error(`Solana CCTP burn failed: ${JSON.stringify(confirmation.value.err)}`);
   }

@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { useProtocol } from '@/context/ProtocolContext';
 import { useWallet } from '@/context/WalletContext';
 import { useNav } from '@/context/NavContext';
+import { useSeries } from '@/context/SeriesContext';
 import { type PositionValue } from '@/lib/spield';
 import { formatAmount, formatUsd } from '@/lib/soroban';
 import { VAULT_DEPLOYED } from '@/lib/config';
@@ -53,13 +54,20 @@ const PositionRow = ({ pos, matured }: { pos: PositionValue; matured: boolean })
             </p>
           </div>
         </div>
+        {/* `open` only says the wallet still holds PT or YT; it is true for every row v2 can
+            produce. Whether the position is still running is the series' maturity, so a matured
+            holding reads "Matured" (redeemable at face), not "Active". */}
         <span
           className={cn(
             'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
-            pos.open ? 'border-brand/25 bg-brand/10 text-brand-text' : 'border-border bg-muted text-muted-foreground',
+            !pos.open
+              ? 'border-border bg-muted text-muted-foreground'
+              : matured
+                ? 'border-ember/25 bg-ember/10 text-ember-text'
+                : 'border-brand/25 bg-brand/10 text-brand-text',
           )}
         >
-          {pos.open ? 'Active' : 'Closed'}
+          {!pos.open ? 'Closed' : matured ? 'Matured' : 'Active'}
         </span>
       </div>
 
@@ -137,8 +145,11 @@ const PositionsPanel = () => {
   const { isConnected } = useWallet();
   const { navigate } = useNav();
   const { positions, maturity, loading, refreshing, refresh } = useProtocol();
+  const { isCurrentEnded } = useSeries();
   const [manualRefresh, setManualRefresh] = useState(false);
-  const matured = isMatured(maturity);
+  // The engine's own expiry when we have it, and the series' configured expiry regardless: a
+  // failed maturity read must not show a matured position as still running.
+  const matured = isMatured(maturity) || isCurrentEnded;
 
   const handleRefresh = async () => {
     setManualRefresh(true);

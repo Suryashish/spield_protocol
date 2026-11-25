@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
-import { AlertTriangle, ArrowDown, CircleGauge, Loader2, ShieldCheck, Wallet, X, Zap } from 'lucide-react';
+import { AlertTriangle, CircleGauge, Loader2, ShieldCheck, Wallet, X, Zap } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { InfoTooltip } from '@/components/ui/tooltip';
@@ -27,13 +27,28 @@ import {
   toStellarUnits,
   type LpPlan,
   type LpTerms,
+  type JourneyStart,
 } from '@/lib/bridgeJourney';
 import { advanceJourney, readLpTerms } from '@/lib/bridgeJourneyRunner';
 import { burnableUnits, fetchStellarSourceFeeBps, stellarBurnFee } from '@/lib/stellarCctp';
 import { createWithdrawal, withdrawChains, withdrawConversionFor, withdrawStore } from '@/lib/withdrawJourney';
 import { advanceWithdrawal, type EvmHandle } from '@/lib/withdrawJourneyRunner';
+import {
+  blendLpRoute,
+  crossIn,
+  crossOut,
+  MIN_STELLAR_XLM,
+  arrivalLabel,
+  burnFailedAfterSendText,
+  burnPendingText,
+  standardWait,
+  trackedBurn,
+  MIN_CROSS_OUT_UNITS,
+  TOO_SMALL_TO_SEND,
+} from '@/lib/crosschain-route';
 import AmountField from './AmountField';
 import { NetworkIcon } from './networkIcons';
+import FundRoute from '../ustry/FundRoute';
 
 /**
  * Liquidity's cross-chain halves, on the same engines as the Fixed Vault and the SR Wrapper:
@@ -47,7 +62,7 @@ import { NetworkIcon } from './networkIcons';
  * each side, so an add can never overpay: whatever is not needed to match stays in the wallet.
  */
 
-const MIN_XLM = 3;
+const MIN_XLM = MIN_STELLAR_XLM;
 const ONE_USDC = 10_000_000n;
 
 const Notice = ({ tone, children }: { tone: 'error' | 'muted'; children: React.ReactNode }) => (
@@ -117,9 +132,11 @@ export const CrossChainAddLiquidity = ({
     ? 'This series has no liquidity pool.'
     : conversion === undefined
       ? 'This pool takes a different USDC from the one Circle delivers, so bridged USDC could not be added to it.'
-      : activeSeries.expiry - nowSecs < BRIDGE_MARGIN_SECS[src.mode]
-        ? 'The pool closes before a transfer could safely finish. Add with USDC on Stellar instead.'
-        : null;
+      : nowSecs >= activeSeries.expiry
+        ? 'This series has matured, so its pool takes no new liquidity.'
+        : activeSeries.expiry - nowSecs < BRIDGE_MARGIN_SECS[src.mode]
+          ? 'The pool closes before a transfer could safely finish. Add with USDC on Stellar instead.'
+          : null;
 
   // The pool's ratio and SR's rate, refreshed when the series changes.
   useEffect(() => {
@@ -156,6 +173,19 @@ export const CrossChainAddLiquidity = ({
         : null;
   const busy = phase !== 'idle';
   const sourceName = src.source?.name ?? 'the source chain';
+  // "How your funds move": USDC on the source chain, Circle CCTP to the Stellar wallet (and the
+  // testnet conversion), then the same wrap + add (with the wallet's PT) as a Stellar add. A
+  // preview only: the journey card tracks the steps once it runs.
+  const sourceShort = src.source?.short;
+  const sourceChainName = src.source?.name;
+  const sourceSolana = src.isSolana;
+  const convert = Boolean(conversion);
+  const route = useMemo(
+    () => (sourceShort && sourceChainName
+      ? crossIn(blendLpRoute('enter'), { short: sourceShort, name: sourceChainName, solana: sourceSolana }, convert)
+      : null),
+    [sourceShort, sourceChainName, sourceSolana, convert],
+  );
 
   useEffect(() => {
     if (!recipient) {
@@ -244,23 +274,12 @@ export const CrossChainAddLiquidity = ({
     setConfirm(null);
     setFailed(false);
     const toastId = toast.push({ kind: 'pending', title: `Add liquidity from ${sourceName}`, message: 'Confirm in your wallet…' });
-    let hash: string;
-    try {
-      hash = await src.burn({ amountUnits: cf.sendUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); } });
-    } catch (e) {
-      setPhase('idle');
-      setFailed(true);
-      const text = e instanceof Error ? e.message : 'Nothing was sent.';
-      setMessage(text);
-      toast.update(toastId, { kind: 'error', title: 'Add not started', message: text });
-      return;
-    }
-    // The USDC is on its way: save the journey first, so it can always resume.
-    journeyStore.add(createJourney({
-      id: hash,
+    // Every journey field is fixed BEFORE the burn, so nothing can throw once the USDC is sent.
+    const sourceChain = src.source!;
+    const journeyPlan: Omit<JourneyStart, 'id'> = {
       environment: env,
-      sourceChainShort: src.source!.short,
-      sourceChainName: src.source!.name,
+      sourceChainShort: sourceChain.short,
+      sourceChainName: sourceChain.name,
       mode: src.mode,
       amount: formatTokenUnits(cf.sendUnits, 6, 6).replaceAll(',', ''),
       amountUnits: cf.sendUnits.toString(),
@@ -280,11 +299,40 @@ export const CrossChainAddLiquidity = ({
       market: c!.market,
       pt: c!.pt,
       lpPtUnits: ptUnits.toString(),
-    }, Date.now()));
+    };
+    const outcome = await trackedBurn(
+      (onSubmitted) => src.burn({ amountUnits: cf.sendUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); }, onSubmitted }),
+      // The USDC is on its way from here: the journey is saved first, so it can always resume.
+      (id) => {
+        journeyStore.add(createJourney({ ...journeyPlan, id }, Date.now()));
+        setPhase('journey');
+        setMessage(`Sent from ${sourceChain.name}. Waiting for it to confirm…`);
+        toast.update(toastId, { message: `Sent from ${sourceChain.name}. Waiting for it to confirm…` });
+      },
+    );
+    if (outcome.kind === 'notSent') {
+      setPhase('idle');
+      setFailed(true);
+      const text = outcome.error instanceof Error ? outcome.error.message : 'Nothing was sent.';
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Add not started', message: text });
+      return;
+    }
+    if (outcome.kind === 'failedAfterSend') {
+      setPhase('idle');
+      setFailed(true);
+      const text = burnFailedAfterSendText(sourceChain.name, outcome.error);
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Add needs a check', message: text });
+      return;
+    }
+    const hash = outcome.hash;
     setPhase('journey');
     setMessage(conversion
       ? 'Sent. Waiting for Circle, then you sign on Stellar to receive, convert, wrap and add.'
       : 'Sent. Waiting for Circle, then you sign on Stellar to receive, wrap and add.');
+    // Sent but not confirmed yet: Circle attests it once it lands; the journey waits for that.
+    if (outcome.kind === 'pending') setMessage(burnPendingText(sourceChain.name));
     const j = await advanceJourney(hash);
     setPhase('idle');
     src.refreshBalance();
@@ -307,13 +355,18 @@ export const CrossChainAddLiquidity = ({
     setMessage('');
     void src.connect().catch((e) => { setFailed(true); setMessage(e instanceof Error ? e.message : 'Could not connect.'); });
   };
+  // A closed product never asks for a wallet: it says so first, and the button stays disabled.
+  const closed = !busy && Boolean(blocked);
   const onClick = () => {
+    if (closed) return;
     if (!stellar.isConnected) return stellar.openWalletPicker();
     if (!src.address) return connectSource();
     void review();
   };
 
-  const cta = !stellar.isConnected
+  const cta = closed
+    ? 'Not available here'
+    : !stellar.isConnected
     ? 'Connect Stellar wallet'
     : !src.address
       ? `Connect ${sourceName} wallet`
@@ -327,19 +380,21 @@ export const CrossChainAddLiquidity = ({
                     : overBalance ? `Insufficient USDC on ${sourceName}`
                       : needsTrustline ? 'Add the USDC trustline first'
                         : `Add liquidity from ${sourceName}`;
-  const disabled = busy || (stellar.isConnected && Boolean(src.address) && (
+  const disabled = busy || closed || (stellar.isConnected && Boolean(src.address) && (
     !stellar.onCorrectNetwork || Boolean(blocked) || ptUnits <= 0n || overPt || overBalance || src.feeStatus !== 'ready' ||
     needsTrustline || Boolean(readinessIssue) || !unitTerms || sendUnits <= 0n
   ));
 
   return (
     <div className="space-y-4" data-testid="lp-crosschain-add">
+      {/* The same "USDC required" field as the Stellar add (read-only, matched to the PT above),
+          with the source chain's balance and wallet controls in place of the Stellar ones. */}
       <AmountField
-        label="USDC you send"
-        value={sendUnits > 0n ? formatTokenUnits(sendUnits, 6, 6).replaceAll(',', '') : ''}
+        label="USDC required"
+        value={sendUnits > 0n ? formatTokenUnits(sendUnits, 6, 6) : ''}
         tokenControl={
           <span className="flex shrink-0 items-center gap-1.5">
-            {!src.address && (
+            {!src.address && !closed && (
               <button
                 type="button"
                 onClick={connectSource}
@@ -377,7 +432,15 @@ export const CrossChainAddLiquidity = ({
         </div>
       ) : null}
 
-      <div className="flex justify-center"><ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden /></div>
+      {/* As on Stellar, the route strip follows the field directly (no divider: an add has no
+          "you receive" side). The cross-chain summary comes after it. */}
+      {route && (
+        <FundRoute
+          route={route}
+          progress={{ state: 'idle' }}
+          preview={ptUnits > 0n && sendUnits > 0n && !overPt && !overBalance && !blocked}
+        />
+      )}
 
       <div className="space-y-1.5 well rounded-lg p-3 text-[12.5px]">
         <div className="flex justify-between" data-testid="lp-adds-row">
@@ -406,11 +469,11 @@ export const CrossChainAddLiquidity = ({
                 <button key={m} type="button" disabled={busy} aria-pressed={src.mode === m} onClick={() => src.setMode(m)}
                   className={cn('flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]', src.mode === m ? 'border-brand/50 bg-brand/10 text-brand-text' : 'border-border text-muted-foreground')}>
                   {m === 'fast' ? <Zap size={11} /> : <CircleGauge size={11} />}
-                  {m === 'fast' ? 'Seconds' : '~15–20 min'}
+                  {m === 'fast' ? 'Seconds' : standardWait(src.source?.short)}
                 </button>
               ))}
             </span>
-          ) : <span>{src.mode === 'fast' ? 'In seconds' : '~15–20 min'}</span>}
+          ) : <span>{arrivalLabel(src.source?.short, src.mode)}</span>}
         </div>
         {conversion && (
           <div className="flex justify-between gap-3" data-testid="conversion-row">
@@ -428,7 +491,7 @@ export const CrossChainAddLiquidity = ({
       </div>
 
       {blocked && <Notice tone="error">{blocked}</Notice>}
-      {readinessIssue && <Notice tone="error">{readinessIssue}</Notice>}
+      {readinessIssue && !closed && <Notice tone="error">{readinessIssue}</Notice>}
       {src.feeStatus === 'error' && <Notice tone="error">{src.feeError} Adds from other chains pause until Circle&apos;s fee can be read.</Notice>}
       {needsTrustline && (
         <div className="space-y-2">
@@ -489,6 +552,38 @@ export const CrossChainAddLiquidity = ({
 
 // ── Remove liquidity to another chain ─────────────────────────────────────────────────────────────
 
+/**
+ * The route strip for a removal to another chain: the position comes out as PT + SR, the SR is
+ * withdrawn from Blend (with the PT side sold on the pool when `sellPt`, or redeemed at face once
+ * `matured`), then Circle CCTP carries the USDC to `chainId` (after the testnet conversion into
+ * Circle's USDC, where the pool pays another). A preview: the journey card tracks the steps.
+ */
+export const RemoveToChainRoute = ({
+  chainId,
+  sellPt,
+  matured,
+  preview,
+}: {
+  chainId: number;
+  sellPt: boolean;
+  matured: boolean;
+  preview: boolean;
+}) => {
+  const { activeSeries } = useSeries();
+  const chain = withdrawChains().find((s) => s.chainId === chainId);
+  const short = chain?.short;
+  const name = chain?.name;
+  const poolUsdc = activeSeries.contracts?.usdc;
+  const convert = Boolean(poolUsdc && withdrawConversionFor(NETWORK_KEY, poolUsdc));
+  const route = useMemo(() => {
+    if (!short || !name) return null;
+    // After maturity the PT side is not sold on the pool but redeemed at face through the router.
+    const stellar = blendLpRoute('exit', sellPt, matured);
+    return crossOut(stellar, { short, name }, convert);
+  }, [short, name, sellPt, matured, convert]);
+  return route ? <FundRoute route={route} progress={{ state: 'idle' }} preview={preview} /> : null;
+};
+
 type RemoveReview = {
   shares: bigint;
   pt: bigint;
@@ -547,7 +642,10 @@ export const RemoveToChain = ({
       if (shares <= 0n) throw new Error('Choose how much liquidity to remove.');
       const ready = await receiveReadiness(stellar.address, CCTP_USDC[NETWORK_KEY]);
       if (!ready.exists) throw new Error('Your Stellar account is not activated.');
-      if (conversion && !ready.hasTrustline) throw new Error('Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is converted into it before sending.');
+      // Circle's burn on Stellar spends Circle USDC: the trustline is needed on every network.
+      if (!ready.hasTrustline) throw new Error(conversion
+        ? 'Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is converted into it before sending.'
+        : 'Add a USDC (Circle) trustline to your Stellar wallet first: the USDC is sent to the other chain from it.');
       if (ready.spendableXlm < MIN_XLM) throw new Error(`Keep at least ${MIN_XLM} spendable XLM in your Stellar wallet for the Stellar signatures.`);
       const t = (await readContract(c.market, 'lp_position', [addr(stellar.address)])) as unknown[];
       const held = toBig(t[0]);
@@ -573,7 +671,9 @@ export const RemoveToChain = ({
       const burn = burnableUnits(sendable);
       if (burn <= 0n) throw new Error('This amount is too small to send.');
       const { fee } = stellarBurnFee(burn, await fetchStellarSourceFeeBps(getCctpConfig(NETWORK_KEY), chain.domain));
-      setReview({ shares: take, pt, sr, ptUsdc, srUsdc, burn, fee, arrives: (burn - fee) / 10n, matured: isMatured });
+      const arrives = (burn - fee) / 10n;
+      if (arrives < MIN_CROSS_OUT_UNITS) throw new Error(TOO_SMALL_TO_SEND);
+      setReview({ shares: take, pt, sr, ptUsdc, srUsdc, burn, fee, arrives, matured: isMatured });
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not check the removal.');
     } finally {
@@ -649,6 +749,7 @@ export const RemoveToChain = ({
           </div>
         </div>
       )}
+      <RemoveToChainRoute chainId={chainId} sellPt={exit === 'usdc'} matured={matured} preview={!disabled && shares > 0n} />
       {!src.address ? (
         <Button className="h-11 w-full gap-1.5" variant="outline" onClick={connect} disabled={disabled || checking} data-testid="connect-dest-wallet">
           <Wallet size={15} /> Connect your {chain?.name ?? ''} wallet
@@ -688,7 +789,7 @@ export const RemoveToChain = ({
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">SR unwrapped</span><b>≈ {formatTokenUnits(review.srUsdc, 7, 4)} USDC</b></div>
                   {conversion && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Converted on Stellar</span><b>1-for-1, at least 99%</b></div>}
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Circle fee</span><b>{formatTokenUnits(review.fee, 7, 4)} USDC</b></div>
-                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 4)} USDC</b></div>
+                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 6)} USDC</b></div>
                 </div>
                 <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
                   You sign on Stellar to remove{review.ptUsdc > 0n ? (review.matured ? ', redeem the PT' : ', sell the PT') : ''}, unwrap{conversion ? ', convert' : ''},

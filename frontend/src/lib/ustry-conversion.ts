@@ -234,26 +234,52 @@ export function navFloor(source: Asset, amount: bigint, nav: bigint): bigint {
     : ceil(amount * nav * (10_000n - MAX_NAV_DEVIATION_BPS), 100_000_000n * 10_000n);
 }
 
-export async function conversionQuote(
+/**
+ * The series a conversion is for, named explicitly instead of through the UI's active selection.
+ * A cross-chain journey resumes later, perhaps while another series is selected, so it quotes
+ * against the contract ids it stored when it started. `asset` is the series' USTRY SAC.
+ */
+export type ConversionSeries = { network: NetworkKey; asset: string; maxAge: number };
+
+/** A quote from the series-explicit core: everything `ConversionQuote` has except the UI's
+ *  selection stamp (`seriesId`, `revision`). */
+export type UstryConversionQuote = Omit<ConversionQuote, 'seriesId' | 'revision'>;
+
+/** Refuses a series that is not on this build's network or whose asset is not genuine USTRY. */
+function explicitSeriesGuard(series: ConversionSeries) {
+  networkGuard();
+  const ustry = new Asset('USTRY', CONVERSION.ustryIssuer);
+  if (series.network !== NETWORK_KEY || series.asset !== ustry.contractId(CONVERSION.passphrase))
+    throw new Error('This series does not accept the USTRY asset this conversion trades.');
+}
+
+/**
+ * The quote rules every USDC <-> USTRY conversion follows, for a series named by its contracts:
+ * only the profile's assets and single USDC hop; a fresh NAV for an entry (a stale one is allowed
+ * for a USTRY sale, bounded by the last known value); the NAV deviation bound on both sides; the
+ * per-transaction cap; and an on-chain minimum that is the tighter of the slippage limit and the
+ * NAV bound. `conversionQuote` (the UI) and the cross-chain journeys both quote through this.
+ */
+async function quoteCore(
   wallet: string,
-  seriesId: string,
+  maxAge: number,
   source: Asset,
   destination: Asset,
   amount: bigint,
   navObservation: Observation | null,
-): Promise<ConversionQuote> {
-  networkGuard();
-  seriesAssetGuard(seriesId);
-  const maxAge = getSeriesById(seriesId)!.ustry!.maxAge;
+  nowSecs: number,
+  /** Runs after the checks that need no network read, before the route is fetched. */
+  afterChecks?: () => void,
+): Promise<UstryConversionQuote> {
   // Entries need a fresh NAV. A sale of USTRY (an exit) goes ahead on a stale one, bounded by the
   // last known value, because the contracts' exits never read the oracle.
-  const staleExit = source.code === 'USTRY' && navIsStale(navObservation, maxAge);
-  if (!staleExit) assertNavFresh(navObservation, maxAge);
+  const staleExit = source.code === 'USTRY' && navIsStale(navObservation, maxAge, nowSecs);
+  if (!staleExit) assertNavFresh(navObservation, maxAge, nowSecs);
   const navStaleSecs = staleExit
-    ? Math.max(0, Math.floor(Date.now() / 1000 - Number(navObservation!.timestamp)))
+    ? Math.max(0, Math.floor(nowSecs - Number(navObservation!.timestamp)))
     : undefined;
   const nav = navObservation!.price;
-  const revision = getActiveSeriesRevision();
+  afterChecks?.();
   if (!allowed(source) || !allowed(destination) || source.equals(destination))
     throw new Error('Select a supported asset pair.');
   if (amount <= 0n) throw new Error('Enter an amount greater than zero.');
@@ -295,8 +321,6 @@ export async function conversionQuote(
   const slippage = (output * CONVERSION.minOutBps) / 10000n;
   const minimum = floor > slippage ? (floor < output ? floor : output) : slippage;
   if (minimum <= 0n) throw new Error('Quoted output is too small.');
-  if (getActiveSeriesId() !== seriesId || getActiveSeriesRevision() !== revision)
-    throw new Error('Series changed while quoting.');
   return {
     source,
     destination,
@@ -305,12 +329,50 @@ export async function conversionQuote(
     minimum,
     path: best.path.map((p) => new Asset(p.asset_code!, p.asset_issuer!)),
     expires: Date.now() + 30_000,
-    seriesId,
-    revision,
     wallet,
     navStaleSecs,
   };
 }
+
+/** The UI's quote: the core rules, for the ACTIVE series, refused if the selection changes. */
+export async function conversionQuote(
+  wallet: string,
+  seriesId: string,
+  source: Asset,
+  destination: Asset,
+  amount: bigint,
+  navObservation: Observation | null,
+): Promise<ConversionQuote> {
+  networkGuard();
+  seriesAssetGuard(seriesId);
+  const maxAge = getSeriesById(seriesId)!.ustry!.maxAge;
+  let revision = 0;
+  const core = await quoteCore(wallet, maxAge, source, destination, amount, navObservation, Date.now() / 1000, () => {
+    revision = getActiveSeriesRevision();
+  });
+  if (getActiveSeriesId() !== seriesId || getActiveSeriesRevision() !== revision)
+    throw new Error('Series changed while quoting.');
+  return { ...core, seriesId, revision };
+}
+
+/**
+ * The same quote for a series named by its stored contracts, independent of the UI selection
+ * (cross-chain journeys, and the previews that set them up). Same assets, NAV freshness and bound,
+ * cap and minimum as `conversionQuote`.
+ */
+export async function quoteUstryConversion(
+  wallet: string,
+  series: ConversionSeries,
+  source: Asset,
+  destination: Asset,
+  amount: bigint,
+  navObservation: Observation | null,
+  nowSecs = Date.now() / 1000,
+): Promise<UstryConversionQuote> {
+  explicitSeriesGuard(series);
+  return quoteCore(wallet, series.maxAge, source, destination, amount, navObservation, nowSecs);
+}
+
 function checkQuote(q: ConversionQuote, wallet: string) {
   networkGuard();
   if (
@@ -350,6 +412,8 @@ async function signSubmit(
   wallet: string,
   tx: ReturnType<TransactionBuilder['build']>,
   guard: () => void,
+  /** Called with the transaction hash right before it is submitted (never for a refused one). */
+  onSubmitting?: (hash: string) => void,
 ) {
   guard();
   const { signedTxXdr, error } = await signWithWallet(tx.toXDR(), {
@@ -361,6 +425,7 @@ async function signSubmit(
   const signed = TransactionBuilder.fromXDR(signedTxXdr, CONVERSION.passphrase);
   if (signed.hash().toString('hex') !== tx.hash().toString('hex'))
     throw new Error('Wallet changed the requested transaction.');
+  onSubmitting?.(signed.hash().toString('hex'));
   const result = await horizon.submitTransaction(signed);
   if (!result.successful) throw new Error('Transaction did not succeed.');
   return { hash: result.hash };
@@ -384,6 +449,57 @@ export async function addConversionTrustlines(wallet: string, seriesId: string, 
 }
 export async function executeConversion(wallet: string, q: ConversionQuote) {
   checkQuote(q, wallet);
+  return executeCore(wallet, q, () => checkQuote(q, wallet));
+}
+
+/**
+ * Raised when Horizon refused a submitted swap outright (HTTP 400, e.g. `op_under_dest_min`):
+ * the transaction did not apply and never will, so a retry cannot double-spend. Any other
+ * failure after submission (a timeout) may still land within the transaction's 90 s window.
+ */
+export class SwapRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SwapRefusedError';
+  }
+}
+
+/**
+ * Execute a quote from `quoteUstryConversion` (cross-chain journeys): the same trustline, balance
+ * and signed-hash checks as `executeConversion`, guarded by the network, the wallet and the
+ * quote's expiry instead of the UI selection. `onSubmitting` gets the hash right before submission.
+ */
+export async function executeUstryConversion(
+  wallet: string,
+  q: UstryConversionQuote,
+  onSubmitting?: (hash: string) => void,
+) {
+  const guard = () => {
+    networkGuard();
+    if (q.wallet !== wallet || Date.now() > q.expires)
+      throw new Error('Quote expired or selection changed. Get a new quote.');
+    if (!allowed(q.source) || !allowed(q.destination) || q.source.equals(q.destination))
+      throw new Error('Select a supported asset pair.');
+  };
+  guard();
+  try {
+    return await executeCore(wallet, q, guard, onSubmitting);
+  } catch (e) {
+    const status = (e as { response?: { status?: number } } | null)?.response?.status;
+    if (status === 400) {
+      const codes = (e as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response?.data?.extras?.result_codes;
+      throw new SwapRefusedError(`The exchange refused the swap${codes ? ` (${JSON.stringify(codes)})` : ''}. Nothing was swapped.`);
+    }
+    throw e;
+  }
+}
+
+async function executeCore(
+  wallet: string,
+  q: UstryConversionQuote,
+  guard: () => void,
+  onSubmitting?: (hash: string) => void,
+) {
   if ((await missingTrustlines(wallet, [q.source, q.destination])).length)
     throw new Error('Add the exact source and destination trustlines first.');
   const account = await horizon.loadAccount(wallet);
@@ -407,5 +523,5 @@ export async function executeConversion(wallet: string, q: ConversionQuote) {
     )
     .setTimeout(90)
     .build();
-  return signSubmit(wallet, tx, () => checkQuote(q, wallet));
+  return signSubmit(wallet, tx, guard, onSubmitting);
 }

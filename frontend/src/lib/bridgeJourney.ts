@@ -23,14 +23,53 @@ import type { NetworkKey, SeriesConfig } from './series';
  *
  * ## Resuming without double-spending
  *
- * Circle documents no way to ask Stellar "was this message already received?", and the vault has no
- * "receipts of owner" index. So before each Stellar step the runner snapshots the wallet's USDC
+ * The receive itself can be asked about directly: Circle's Stellar MessageTransmitter exposes
+ * `is_nonce_used(nonce)`, so a message whose nonce is already used was received (by this app, a
+ * relayer, or another device) and is never minted again. The later steps have no such index (the
+ * vault has no "receipts of owner"), so before each Stellar step the runner snapshots the wallet's
  * balance (`*BalanceBefore`) and the time it started. On resume, a balance that already moved by
  * the expected amount means the step happened and must not run again.
+ *
+ * The journey is created as soon as the source-chain burn hash is known, before its confirmation.
+ * A burn that then reverts, or is never mined, ends the journey in `failed`: nothing was bridged.
  */
 
-/** Where the bridged USDC ends up. */
-export type JourneyTarget = 'vault' | 'sr' | 'lp' | 'mint' | 'buyPt' | 'buyYt';
+/**
+ * Where the bridged USDC ends up. The `ustry*` targets are the USTRY (tokenized Treasury) product:
+ * the USDC is first swapped into USTRY on the Stellar exchange (stage `swapping`), then used:
+ *  - `ustryWrap`: series `deposit` into sUSTRY receipts;
+ *  - `ustryMint`: series `deposit_split` into PT + YT;
+ *  - `ustryBuyPt` / `ustryBuyYt`: a market buy of PT / YT;
+ *  - `ustryLp`: liquidity in the PT/USTRY pool, paired with PT the wallet already holds.
+ */
+export type JourneyTarget =
+  | 'vault' | 'sr' | 'lp' | 'mint' | 'buyPt' | 'buyYt'
+  | 'ustryWrap' | 'ustryMint' | 'ustryBuyPt' | 'ustryBuyYt' | 'ustryLp';
+
+/** The USTRY targets, in the order the product shows them. */
+export const USTRY_TARGETS: readonly JourneyTarget[] = ['ustryWrap', 'ustryMint', 'ustryBuyPt', 'ustryBuyYt', 'ustryLp'];
+export const isUstryTarget = (t: JourneyTarget | undefined): boolean => !!t && USTRY_TARGETS.includes(t);
+
+/**
+ * The contracts a USTRY journey acts on, copied from the series when the journey starts so a
+ * later change of the UI's selected series (or of the series list) can never redirect it.
+ * `asset` is the USTRY SAC; `market` the PT/USTRY pool (needed by buys, sells and liquidity).
+ */
+export type UstryJourneyContracts = {
+  version: 1 | 2;
+  series: string;
+  oracle: string;
+  receipt: string;
+  pt: string;
+  yt: string;
+  asset: string;
+  market?: string;
+  /** Seconds; the oldest NAV an entry may be priced on. */
+  maxAge: number;
+  /** The series' maturity, unix seconds. */
+  expiry: number;
+  grace?: number;
+};
 
 /** Targets that first wrap the USDC into SR, then act with the SR (a second signature). */
 export const WRAPS_FIRST: readonly JourneyTarget[] = ['lp', 'mint', 'buyYt'];
@@ -73,15 +112,39 @@ export type JourneyStage =
   | 'converting'
   /** USDC is in the wallet; terms are re-checked before depositing. Stops here if they changed. */
   | 'review'
+  /**
+   * USTRY targets only: the USDC is swapped into USTRY on the Stellar exchange (NAV-bounded, with
+   * a minimum output). After it, the journey holds USTRY (`ustryUnits` is set).
+   */
+  | 'swapping'
   /** The vault deposit is next (or in flight). */
   | 'depositing'
   /** Deposited: a fixed-rate receipt exists. */
   | 'complete'
   /** The user chose to keep the USDC in their wallet instead of depositing. */
-  | 'kept';
+  | 'kept'
+  /**
+   * Terminal: the source-chain burn reverted or was never mined, so nothing left the source
+   * wallet and nothing will arrive. `error` says which, in words for the user.
+   */
+  | 'failed';
 
 /** Why a journey stopped at `review` instead of depositing. */
-export type TermsIssue = 'matured' | 'rate' | 'capacity' | 'cap' | 'paused' | 'unavailable' | 'pt' | 'price';
+export type TermsIssue =
+  | 'matured' | 'rate' | 'capacity' | 'cap' | 'paused' | 'unavailable' | 'pt' | 'price'
+  // USTRY targets:
+  /** The NAV is stale, future-dated or missing, so an entry swap cannot be priced. */
+  | 'nav'
+  /** The series (or the market, for YT) is not taking new entries right now. */
+  | 'closed'
+  /** Custody shortfall (issuer clawback) in the series or the pool. */
+  | 'frozen'
+  /** The exchange has no route inside the NAV bound for this amount (or it is over the cap). */
+  | 'route'
+  /** The wallet lacks a usable USTRY or USDC trustline for the swap. */
+  | 'trustline'
+  /** None of this journey's USDC / USTRY is left in the wallet (moved elsewhere). */
+  | 'gone';
 
 /** A classic Stellar asset. */
 export type StellarAsset = { code: string; issuer: string };
@@ -138,6 +201,34 @@ export type BridgeJourney = {
   /** buyYt: SR from this journey's wrap the buy did not need (refunded, stays in the wallet). */
   srLeftUnits?: string | null;
 
+  // -- `target: 'ustry*'` (see `ustryJourney.ts`) --
+  /** The USTRY series' contracts, stored at start. Set exactly when the target is a USTRY one. */
+  ustry?: UstryJourneyContracts;
+  /** USDC sent into the USDC → USTRY swap, its quoted USTRY and on-chain minimum (7-decimal). */
+  swapInUnits?: string | null;
+  swapQuoteUnits?: string | null;
+  swapMinUnits?: string | null;
+  swapStartedAt?: number | null;
+  /** Set right before the swap is submitted: until its 90 s window passes it may still land. */
+  swapSubmittedAt?: number | null;
+  swapUsdcBefore?: string | null;
+  swapUstryBefore?: string | null;
+  swapHash?: string | null;
+  /** USTRY this journey's swap produced. Set ⇔ the swap is done (the journey then holds USTRY). */
+  ustryUnits?: string | null;
+  /** Set when the action was signed (it may land for ~180 s after), and the USTRY before it. */
+  actionSignedAt?: number | null;
+  actionUstryBefore?: string | null;
+  /** The action's transaction hash, saved right before it is sent (resume decides from it). */
+  actionHash?: string | null;
+  /** USTRY offered to the action, and what it was expected to deliver (YT face for a YT buy). */
+  actionInUnits?: string | null;
+  actionExpectUnits?: string | null;
+  /** USTRY from this journey the action did not take (refund, pool ratio): stays in the wallet. */
+  ustryLeftUnits?: string | null;
+  /** Why a USTRY journey stopped, in detail (the route or NAV error), beside `termsIssue`. */
+  termsDetail?: string | null;
+
   // ── `target: 'lp'` only ─────────────────────────────────────────────────────────────────────
   /** The PT/SR market and the PT contract of the series the liquidity goes into. */
   market?: string;
@@ -191,7 +282,7 @@ export type JourneyStart = Pick<
   | 'id' | 'environment' | 'sourceChainShort' | 'sourceChainName' | 'mode' | 'amount' | 'amountUnits'
   | 'maxFeeUnits' | 'recipient' | 'seriesId' | 'seriesName' | 'vault' | 'sr' | 'usdc' | 'maturity'
   | 'quotedRateBps' | 'quotedPayout' | 'receiveUsdc' | 'convert' | 'target' | 'market' | 'pt' | 'lpPtUnits'
-  | 'yieldEngine' | 'router' | 'quotedFor'
+  | 'yieldEngine' | 'router' | 'quotedFor' | 'ustry'
 >;
 
 export const createJourney = (start: JourneyStart, nowMs: number): BridgeJourney => ({
@@ -222,6 +313,26 @@ export const createJourney = (start: JourneyStart, nowMs: number): BridgeJourney
   actionBefore: null,
   outUnits: null,
   srLeftUnits: null,
+  ...(start.ustry
+    ? {
+        swapInUnits: null,
+        swapQuoteUnits: null,
+        swapMinUnits: null,
+        swapStartedAt: null,
+        swapSubmittedAt: null,
+        swapUsdcBefore: null,
+        swapUstryBefore: null,
+        swapHash: null,
+        ustryUnits: null,
+        actionSignedAt: null,
+        actionUstryBefore: null,
+        actionHash: null,
+        actionInUnits: null,
+        actionExpectUnits: null,
+        ustryLeftUnits: null,
+        termsDetail: null,
+      }
+    : {}),
   termsIssue: null,
   error: null,
 });
@@ -485,6 +596,12 @@ export const TERMS_ISSUE_TEXT: Record<TermsIssue, string> = {
   unavailable: 'The vault could not be read. Try again in a moment.',
   pt: 'Your wallet now holds less PT than you planned to pair with this USDC.',
   price: 'The market price is now more than 2% worse than when you started.',
+  nav: 'The USTRY NAV feed is stale or unavailable, so the swap into USTRY cannot be priced safely right now.',
+  closed: 'The series is not taking new entries right now (NAV below its previous high, or the series or market is closed).',
+  frozen: 'The series or pool is frozen: it holds less USTRY than it owes (likely an issuer clawback).',
+  route: 'The Stellar exchange cannot swap this amount at a fair price (inside the NAV bound) right now.',
+  trustline: 'Your wallet needs usable USTRY and USDC trustlines for the swap.',
+  gone: 'None of the funds from this transfer are left in your wallet.',
 };
 
 /** The deposit never exceeds what was bridged, nor what the wallet holds. */
@@ -497,7 +614,8 @@ export const balanceShowsReceived = (before: bigint, now: bigint, expected: bigi
 export const balanceShowsDeposited = (before: bigint, now: bigint, amount: bigint): boolean =>
   amount > 0n && before - now >= (amount * 99n) / 100n;
 
-export const isOpen = (j: BridgeJourney): boolean => j.stage !== 'complete' && j.stage !== 'kept';
+export const isOpen = (j: BridgeJourney): boolean =>
+  j.stage !== 'complete' && j.stage !== 'kept' && j.stage !== 'failed';
 
 // ── Shared store (localStorage-backed, one copy for every component) ────────────────────────────
 
@@ -527,7 +645,13 @@ const ensureLoaded = () => {
 };
 
 const commit = (next: BridgeJourney[]) => {
-  journeys = next.slice(0, MAX_JOURNEYS);
+  // Never drop an unfinished journey to make room: it may hold a burn that still needs receiving
+  // (Circle can only find it by this record's hash). Only finished ones are trimmed.
+  const open = next.filter(isOpen);
+  const done = next.filter((j) => !isOpen(j));
+  journeys = [...open, ...done]
+    .slice(0, Math.max(MAX_JOURNEYS, open.length))
+    .sort((a, b) => b.startedAt - a.startedAt);
   try {
     if (typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, JSON.stringify(journeys));
   } catch {

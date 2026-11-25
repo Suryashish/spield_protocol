@@ -5,7 +5,7 @@
  * Shown only when the selected series has a market deployment (`series.ustry.market`). The pool
  * pairs PT (USD face) with USTRY tokens.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Droplets, Layers, Loader2, Percent, TrendingUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -26,6 +26,20 @@ import {
 } from '@/lib/ustry-market';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import type { UstryMarketModel } from './useUstryMarket';
+import { ustryJourneyContracts } from '@/lib/ustryJourney';
+import { ustryLpRoute } from '@/lib/crosschain-route';
+import FundRoute, { type RouteProgress } from './FundRoute';
+import { JourneyList } from '../sections/BridgeJourney';
+import { WithdrawList } from '../sections/VaultWithdraw';
+import {
+  UstryCrossChainAddLiquidity,
+  UstryPayWithPicker,
+  UstryReceiveOnPicker,
+  UstryRemoveRoute,
+  UstryRemoveToChain,
+  type UstryPayWith,
+  type UstryReceiveOn,
+} from './UstryLiquidityCrossChain';
 
 type Props = { model: UstryDashboardModel };
 
@@ -35,6 +49,15 @@ type Props = { model: UstryDashboardModel };
 const REMOVE_TOLERANCE_BPS = [100n, 300n, 500n, 1_000n] as const;
 const DEFAULT_REMOVE_TOLERANCE_BPS = 300n;
 
+/** Whether the series can go across chains (USTRY v2, a market, this network, Circle's USDC). */
+const crossChainReady = (series: UstryDashboardModel['activeSeries']): boolean => {
+  try {
+    return !!ustryJourneyContracts(series).market;
+  } catch {
+    return false;
+  }
+};
+
 const amountOf = (value: string) => {
   try {
     return quantity(value);
@@ -43,13 +66,49 @@ const amountOf = (value: string) => {
   }
 };
 
+/** The Stellar routes: an add pairs USTRY with PT from the wallet; a removal pays PT + USTRY. One
+ *  signature each. (The cross-chain modes draw their own strips.) */
+const LP_ADD_ROUTE = ustryLpRoute('enter', 'ustry');
+const LP_REMOVE_ROUTE = ustryLpRoute('exit', 'ustry');
+/** How long a finished add or removal stays checked off on the strip. */
+const DONE_HOLD_MS = 4500;
+const IDLE: RouteProgress = { state: 'idle' };
+
 export function UstryLiquidity({ model: m, market }: Props & { market: UstryMarketModel }) {
   const d = market.data;
   const [mode, setMode] = useState<'add' | 'remove'>('add');
+  // The Stellar add / removal on its route strip: one signature, then checked off for a moment.
+  // Kept per action, so switching tabs mid-signature never shows it on the other tab's strip.
+  const [run, setRun] = useState<{ mode: 'add' | 'remove'; progress: RouteProgress } | null>(null);
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  const progress = run && run.mode === mode ? run.progress : IDLE;
+  /** Runs one Stellar liquidity signature with the strip following it. Errors are in the toast. */
+  const track = async (action: 'add' | 'remove', send: () => Promise<boolean>) => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setRun({ mode: action, progress: { state: 'running', step: 0 } });
+    const ok = await send();
+    if (!ok) {
+      setRun(null);
+      return false;
+    }
+    setRun({ mode: action, progress: { state: 'done' } });
+    doneTimer.current = setTimeout(() => setRun(null), DONE_HOLD_MS);
+    return true;
+  };
   const [ptValue, setPtValue] = useState('');
   const [assetValue, setAssetValue] = useState('');
   const [sharePct, setSharePct] = useState(100);
   const [removeTolBps, setRemoveTolBps] = useState<bigint>(DEFAULT_REMOVE_TOLERANCE_BPS);
+  // Where the USTRY side of an add comes from, and where a removal goes: Stellar, or the user's
+  // own wallet on another chain through Circle CCTP (USDC, swapped to and from USTRY on Stellar).
+  const [payWith, setPayWith] = useState<UstryPayWith>('stellar');
+  const [receiveOn, setReceiveOn] = useState<UstryReceiveOn>('stellar');
   const ptIn = amountOf(ptValue);
   // An empty pool (nobody in it, or only the locked dust) is opened by the market admin: the
   // contract needs the admin's signature as well as the LP's, and a PT share of 1% to 99%.
@@ -84,11 +143,25 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
               ? `PT must be between 1% and 99% of the pool value. This deposit is ${(Number(openShare) / 1e10).toFixed(1)}% PT.`
               : null;
 
+  // Cross-chain is offered only for a USTRY v2 series with a market on this build's network whose
+  // swap trades Circle's USDC; anything else keeps the Stellar-only flows.
+  const crossChainOk = crossChainReady(m.activeSeries);
+  const crossAddOffered = crossChainOk && !empty && !m.matured;
+  const crossAdd = mode === 'add' && payWith !== 'stellar' && crossAddOffered;
+  const crossRemove = mode === 'remove' && receiveOn !== 'stellar' && crossChainOk;
+  const nowSecs = Math.floor(m.clock / 1000);
+  const refreshAll = () => {
+    void m.refresh();
+    void market.refresh();
+  };
+
   async function add() {
     if (!m.address || !d) return;
     const wallet = m.address;
-    const ok = await m.run('Add liquidity', () =>
-      writeAddLiquidity(m.activeSeries, wallet, ptIn, assetIn, empty ? 0n : minShares > 0n ? minShares : 1n),
+    const ok = await track('add', () =>
+      m.run('Add liquidity', () =>
+        writeAddLiquidity(m.activeSeries, wallet, ptIn, assetIn, empty ? 0n : minShares > 0n ? minShares : 1n),
+      ),
     );
     if (ok) {
       setPtValue('');
@@ -102,8 +175,10 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
     // With full custody, bound each leg below the recorded position. During a clawback haircut
     // the pool pays pro-rata from what it holds, so a position-based bound would always revert.
     const slip = (x: bigint) => (d.custodyOk ? x - (x * removeTolBps) / 10_000n : 0n);
-    await m.run('Remove liquidity', () =>
-      writeRemoveLiquidity(m.activeSeries, wallet, removeShares, slip(share(d.lp.pt)), slip(share(d.lp.asset))),
+    await track('remove', () =>
+      m.run('Remove liquidity', () =>
+        writeRemoveLiquidity(m.activeSeries, wallet, removeShares, slip(share(d.lp.pt)), slip(share(d.lp.asset))),
+      ),
     );
   }
 
@@ -156,14 +231,44 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                   <AmountField label="PT" token="PT" value={ptValue} onChange={setPtValue} balance={m.address ? `${units(ptBal)} PT` : undefined} onMax={ptBal > 0n ? () => setPtValue(units(ptBal)) : undefined} invalid={ptIn > ptBal} />
                   {empty ? (
                     <AmountField label="USTRY" token="USTRY" value={assetValue} onChange={setAssetValue} balance={m.address ? `${units(asBal)} USTRY` : undefined} invalid={assetIn > asBal} hint="Opening a pool sets its starting ratio. The market admin signs, and PT must be 1% to 99% of the pool value." />
+                  ) : crossAdd ? (
+                    <UstryCrossChainAddLiquidity
+                      chainId={payWith as number}
+                      series={m.activeSeries}
+                      pool={d}
+                      nav={m.data?.latest.price ?? 0n}
+                      ptUnits={ptIn > ptBal ? 0n : ptIn}
+                      ptHeld={ptBal}
+                      nowSecs={nowSecs}
+                      blocked={blockedAdd}
+                      onDone={refreshAll}
+                      picker={<UstryPayWithPicker value={payWith} onChange={setPayWith} disabled={m.busy} />}
+                    />
                   ) : (
-                    <AmountField label="USTRY (at pool ratio)" token="USTRY" value={assetIn > 0n ? units(assetIn) : ''} placeholder="—" balance={m.address ? `${units(asBal)} USTRY` : undefined} invalid={assetIn > asBal} />
+                    <AmountField
+                      label="USTRY (at pool ratio)"
+                      value={assetIn > 0n ? units(assetIn) : ''}
+                      placeholder="—"
+                      balance={m.address ? `${units(asBal)} USTRY` : undefined}
+                      invalid={assetIn > asBal}
+                      token={crossAddOffered ? undefined : 'USTRY'}
+                      tokenControl={crossAddOffered ? <UstryPayWithPicker value={payWith} onChange={setPayWith} disabled={m.busy} /> : undefined}
+                    />
                   )}
-                  {blockedAdd && <p className="text-[12px] text-ember-text">{blockedAdd}</p>}
-                  <Button className="w-full" disabled={!m.address || !m.onCorrectNetwork || m.busy || !!blockedAdd || ptIn <= 0n || assetIn <= 0n || ptIn > ptBal || assetIn > asBal} onClick={() => void add()}>
-                    {m.busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                    {!m.address ? 'Connect wallet' : ptIn > ptBal || assetIn > asBal ? 'Insufficient balance' : 'Add liquidity'}
-                  </Button>
+                  {!crossAdd && (
+                    <>
+                      <FundRoute
+                        route={LP_ADD_ROUTE}
+                        progress={progress}
+                        preview={ptIn > 0n && assetIn > 0n && ptIn <= ptBal && assetIn <= asBal && !blockedAdd}
+                      />
+                      {blockedAdd && <p className="text-[12px] text-ember-text">{blockedAdd}</p>}
+                      <Button className="w-full" disabled={!m.address || !m.onCorrectNetwork || m.busy || !!blockedAdd || ptIn <= 0n || assetIn <= 0n || ptIn > ptBal || assetIn > asBal} onClick={() => void add()}>
+                        {m.busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {!m.address ? 'Connect wallet' : ptIn > ptBal || assetIn > asBal ? 'Insufficient balance' : 'Add liquidity'}
+                      </Button>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -173,11 +278,38 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                       <span className="num">{sharePct}%</span>
                     </div>
                     <input type="range" min={1} max={100} value={sharePct} onChange={(e) => setSharePct(Number(e.target.value))} className="w-full" aria-label="Share of position to remove" />
-                    <p className="text-[12px] text-muted-foreground">
-                      ≈ {d ? units((d.lp.pt * BigInt(sharePct)) / 100n) : '—'} PT + {d ? units((d.lp.asset * BigInt(sharePct)) / 100n) : '—'} USTRY
-                      {d && !d.custodyOk ? ' before the pro-rata haircut' : ''}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12px] text-muted-foreground">
+                        ≈ {d ? units((d.lp.pt * BigInt(sharePct)) / 100n) : '—'} PT + {d ? units((d.lp.asset * BigInt(sharePct)) / 100n) : '—'} USTRY
+                        {d && !d.custodyOk ? ' before the pro-rata haircut' : ''}
+                      </p>
+                      {/* Remove: keep it on Stellar, or receive it as USDC on another chain. */}
+                      {crossChainOk && <UstryReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={m.busy} />}
+                    </div>
                   </div>
+                  {crossRemove ? (
+                    m.address && m.onCorrectNetwork ? (
+                      <UstryRemoveToChain
+                        chainId={receiveOn as number}
+                        series={m.activeSeries}
+                        shares={removeShares}
+                        matured={m.matured}
+                        disabled={m.busy || !d || removeShares <= 0n}
+                        onStarted={() => setSharePct(100)}
+                        onDone={refreshAll}
+                      />
+                    ) : (
+                      <>
+                        {/* The route the removal takes by default (PT side sold or redeemed). */}
+                        <UstryRemoveRoute chainId={receiveOn as number} sellPt preview={!!d && removeShares > 0n} matured={m.matured} />
+                        <Button className="w-full" disabled>
+                          {!m.address ? 'Connect wallet' : 'Switch your Stellar wallet network'}
+                        </Button>
+                      </>
+                    )
+                  ) : (
+                  <>
+                  <FundRoute route={LP_REMOVE_ROUTE} progress={progress} preview={!!d && removeShares > 0n} />
                   <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between">
                     <span className="text-muted-foreground">Tolerance for price moves</span>
                     <div className="flex flex-wrap gap-1">
@@ -207,8 +339,12 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                     Remove liquidity
                   </Button>
                   <p className="text-[11px] text-muted-foreground">Always open — while paused, after maturity and during an oracle outage.</p>
+                  </>
+                  )}
                 </>
               )}
+              <JourneyList target="ustryLp" />
+              <WithdrawList source="ustryLpRemove" />
             </CardContent>
           </Card>
         </div>

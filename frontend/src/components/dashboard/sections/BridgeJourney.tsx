@@ -19,18 +19,21 @@ import {
   type BridgeJourney,
   WRAPS_FIRST,
   arrivedUnits,
+  isUstryTarget,
   type JourneyTarget,
 } from '@/lib/bridgeJourney';
 import {
   advanceJourney,
   isJourneyRunning,
   keepInWallet,
+  keepInWalletChecked,
   markReceived,
   readVaultTerms,
   subscribeRunning,
   switchMaturity,
 } from '@/lib/bridgeJourneyRunner';
-import { isWithdrawOpen, useWithdrawals } from '@/lib/withdrawJourney';
+import { isUstrySource, isWithdrawOpen, useWithdrawals } from '@/lib/withdrawJourney';
+import { standardWait } from '@/lib/crosschain-route';
 
 /**
  * Deposits from other chains: a step list per journey, the decisions a stopped journey needs, and
@@ -53,15 +56,34 @@ const useRunning = (id: string) =>
 
 type StepState = 'done' | 'active' | 'waiting' | 'pending' | 'failed' | 'skipped';
 
+/** USTRY targets: what the final action is called on the card. */
+const USTRY_ACTION: Partial<Record<JourneyTarget, string>> = {
+  ustryWrap: 'Wrap into sUSTRY',
+  ustryMint: 'Mint PT + YT',
+  ustryBuyPt: 'Buy PT',
+  ustryBuyYt: 'Buy YT',
+  ustryLp: 'Add liquidity',
+};
+
 const stepsOf = (j: BridgeJourney, running: boolean) => {
+  const ustry = isUstryTarget(j.target);
   const steps: { key: BridgeJourney['stage'] | 'sent'; label: string; sub: string }[] = [
     { key: 'sent', label: `Sent from ${j.sourceChainName}`, sub: `${j.amount} USDC` },
-    { key: 'attesting', label: 'Circle confirms the transfer', sub: j.mode === 'fast' ? 'Usually seconds' : 'Usually 15–20 minutes' },
+    { key: 'attesting', label: 'Circle confirms the transfer', sub: j.mode === 'fast' ? 'Usually seconds' : `Usually ${standardWait(j.sourceChainShort, true)}` },
     { key: 'receiving', label: 'Receive on Stellar', sub: 'You sign this' },
     ...(j.convert
       ? [{ key: 'converting' as const, label: 'Convert to the vault’s USDC', sub: 'On the Stellar exchange, at least 99% · you sign this' }]
       : []),
-    j.target === 'sr'
+    ...(ustry
+      ? [{ key: 'swapping' as const, label: 'Swap USDC for USTRY', sub: 'On the Stellar exchange, checked against the NAV · you sign this' }]
+      : []),
+    ustry
+      ? {
+          key: 'depositing' as const,
+          label: `${USTRY_ACTION[j.target!]} · ${j.seriesName}`,
+          sub: j.target === 'ustryLp' ? `With ${pt7(j.lpPtUnits)} PT · you sign this` : 'You sign this',
+        }
+      : j.target === 'sr'
       ? { key: 'depositing' as const, label: 'Wrap into SR', sub: 'You sign this' }
       : j.target === 'mint'
         ? { key: 'depositing' as const, label: `Mint PT + YT in ${j.seriesName}`, sub: 'Wrap the USDC, then split it 1:1 · you sign twice' }
@@ -73,12 +95,15 @@ const stepsOf = (j: BridgeJourney, running: boolean) => {
         ? { key: 'depositing' as const, label: `Add liquidity to ${j.seriesName}`, sub: `Wrap the USDC, then add it with ${pt7(j.lpPtUnits)} PT · you sign twice` }
         : { key: 'depositing' as const, label: `Deposit into ${j.seriesName}`, sub: `Fixed ${pct(j.quotedRateBps)} · you sign this` },
   ];
-  // Review and depositing are the same visible step; complete/kept are past the last one.
-  const current = j.stage === 'review' ? 'depositing' : j.stage;
+  // Review and depositing are the same visible step (for USTRY, review before the swap is the
+  // swap step); complete/kept are past the last one.
+  const current = j.stage === 'review' ? (ustry && j.ustryUnits == null ? 'swapping' : 'depositing') : j.stage;
   const at = current === 'complete' || current === 'kept' ? steps.length : steps.findIndex((s) => s.key === current);
   return steps.map((s, i) => {
     let state: StepState;
-    if (j.stage === 'kept' && s.key === 'depositing') state = 'skipped';
+    // The send on the source chain never went through: nothing moved, nothing follows.
+    if (j.stage === 'failed') state = i === 0 ? 'failed' : 'skipped';
+    else if (j.stage === 'kept' && (s.key === 'depositing' || (s.key === 'swapping' && j.ustryUnits == null))) state = 'skipped';
     else if (i === 0 || i < at) state = 'done';
     else if (i > at) state = 'pending';
     else if (j.error) state = 'failed';
@@ -107,6 +132,8 @@ const primaryLabel = (j: BridgeJourney): string =>
       ? 'Receive on Stellar'
       : j.stage === 'converting'
         ? 'Convert'
+        : isUstryTarget(j.target)
+          ? j.ustryUnits != null ? USTRY_ACTION[j.target!]! : `Swap + ${USTRY_ACTION[j.target!]!.toLowerCase()}`
         : j.target === 'lp'
           ? j.srUnits != null ? 'Add liquidity' : 'Wrap + add liquidity'
           : j.target === 'mint'
@@ -124,6 +151,11 @@ const HEADLINE: Record<JourneyTarget, (j: BridgeJourney) => string> = {
   mint: (j) => `PT + YT · ${j.seriesName}`,
   buyPt: (j) => `PT · ${j.seriesName}`,
   buyYt: (j) => `YT · ${j.seriesName}`,
+  ustryWrap: (j) => `sUSTRY · ${j.seriesName}`,
+  ustryMint: (j) => `PT + YT · ${j.seriesName}`,
+  ustryBuyPt: (j) => `PT · ${j.seriesName}`,
+  ustryBuyYt: (j) => `YT · ${j.seriesName}`,
+  ustryLp: (j) => `Liquidity · ${j.seriesName}`,
 };
 
 /** Where a kept journey's USDC can be used later, by hand. */
@@ -134,6 +166,11 @@ const KEPT_WHERE: Record<JourneyTarget, string> = {
   mint: 'mint with it from Deposit',
   buyPt: 'trade it from Markets',
   buyYt: 'trade it from Markets',
+  ustryWrap: 'wrap it from the SR Wrapper',
+  ustryMint: 'mint with it from Deposit',
+  ustryBuyPt: 'trade it from Markets',
+  ustryBuyYt: 'trade it from Markets',
+  ustryLp: 'add it from Liquidity',
 };
 
 export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
@@ -159,6 +196,10 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
   const go = (acceptLowerRate = false) => void advanceJourney(j.id, { acceptLowerRate });
   // Wrapped into SR already (a two-step journey past its first step): what stays is SR, not USDC.
   const keptAsSr = j.srUnits != null && WRAPS_FIRST.includes(targetOf(j));
+  // A USTRY journey past its swap holds USTRY, not USDC.
+  const ustry = isUstryTarget(j.target);
+  const keptAsUstry = ustry && j.ustryUnits != null;
+  const heldText = keptAsUstry ? `${pt7(j.ustryUnits)} USTRY` : usdc7(j.convertedUnits ?? j.receivedUnits);
   const pricePause = open && (j.error ?? '').startsWith('PRICE:');
   const errorText = pricePause ? j.error!.slice('PRICE:'.length) : j.error;
 
@@ -182,7 +223,12 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
             {j.amount} USDC · {j.sourceChainName} → {HEADLINE[targetOf(j)](j)}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            {j.target === 'sr' ? 'Wrap into SR'
+            {j.target === 'ustryWrap' ? 'Swap into USTRY, then wrap into sUSTRY'
+              : j.target === 'ustryMint' ? `Swap into USTRY, then mint PT + YT · matures ${date(j.maturity)}`
+              : j.target === 'ustryBuyPt' ? `≈ ${pt7(j.quotedPayout)} PT quoted · matures ${date(j.maturity)}`
+              : j.target === 'ustryBuyYt' ? `≈ ${pt7(j.quotedPayout)} YT quoted · matures ${date(j.maturity)}`
+              : j.target === 'ustryLp' ? `Paired with ${pt7(j.lpPtUnits)} PT · pool closes ${date(j.maturity)}`
+              : j.target === 'sr' ? 'Wrap into SR'
               : j.target === 'lp' ? `Paired with ${pt7(j.lpPtUnits)} PT · pool closes ${date(j.maturity)}`
               : j.target === 'mint' ? `Mint at par · matures ${date(j.maturity)}`
               : j.target === 'buyPt' ? `≈ ${pt7(j.quotedPayout)} PT quoted · matures ${date(j.maturity)}`
@@ -214,7 +260,20 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
         ))}
       </ol>
 
-      {j.stage === 'complete' && (
+      {j.stage === 'complete' && ustry && (
+        <p className="rounded-md border border-brand/25 bg-brand/10 p-2 text-xs text-brand-text">
+          {j.target === 'ustryWrap' ? `Wrapped into ${pt7(j.outUnits)} sUSTRY. It is in your Stellar wallet.`
+            : j.target === 'ustryMint' ? `Minted ${pt7(j.outUnits)} PT + ${pt7(j.outUnits)} YT. They are in your Stellar wallet.`
+            : j.target === 'ustryBuyPt' ? `Bought ${pt7(j.outUnits)} PT.`
+            : j.target === 'ustryBuyYt' ? `Bought ${pt7(j.outUnits)} YT.`
+            : `Added liquidity: ${pt7(j.outUnits)} LP shares. Any PT not needed to match stays in your wallet.`}
+          {BigInt(j.ustryLeftUnits ?? '0') > 0n ? ` ${pt7(j.ustryLeftUnits)} USTRY not needed stays in your wallet.` : ''}
+          {arrivedUnits(j) > BigInt(j.swapInUnits ?? j.depositUnits ?? '0') && BigInt(j.swapInUnits ?? '0') > 0n
+            ? ` ${usdc7((arrivedUnits(j) - BigInt(j.swapInUnits!)).toString())} was not needed and stays in your wallet as USDC.`
+            : ''}
+        </p>
+      )}
+      {j.stage === 'complete' && !ustry && (
         <p className="rounded-md border border-brand/25 bg-brand/10 p-2 text-xs text-brand-text">
           {j.target === 'sr'
             ? `Wrapped ${usdc7(j.depositUnits)} into SR. It is in your Stellar wallet, earning the Blend rate.`
@@ -231,18 +290,28 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
               : `Deposited ${usdc7(j.depositUnits)} at a fixed rate. Your receipt pays out at maturity — see it under Receipts.`}
         </p>
       )}
+      {j.stage === 'kept' && keptAsUstry && (
+        <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
+          Your {pt7(j.ustryUnits)} USTRY stays in your Stellar wallet. You can use it, or swap it back to USDC, from the USTRY dashboard any time.
+        </p>
+      )}
       {j.stage === 'kept' && keptAsSr && (
         <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
           {j.target === 'lp' ? 'The pool closed before the liquidity could be added.' : 'This was stopped after the wrap.'} Your {pt7(j.srUnits)} SR{j.target === 'lp' ? ' (and your PT)' : ''} stays in your Stellar wallet; SR keeps earning the Blend rate, and you can unwrap it from the SR Wrapper.
         </p>
       )}
-      {j.stage === 'kept' && !keptAsSr && (
+      {j.stage === 'kept' && !keptAsSr && !keptAsUstry && (
         <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
           {usdc7(j.convertedUnits ?? j.receivedUnits)} stays in your Stellar wallet. You can {KEPT_WHERE[targetOf(j)]} any time.
         </p>
       )}
       {errorText && open && (
         <p className="rounded-md border border-ember/20 bg-ember/5 p-2 text-xs text-ember-text">{errorText}</p>
+      )}
+      {j.stage === 'failed' && (
+        <p className="rounded-md border border-ember/20 bg-ember/5 p-2 text-xs text-ember-text" data-testid="journey-failed">
+          {j.error ?? `The send on ${j.sourceChainName} did not go through, so nothing left your wallet there.`} You can close this and try again.
+        </p>
       )}
       {/* A YT buy paused after the wrap because the price moved: decide with the SR in hand. */}
       {pricePause && !running && walletMatches && (
@@ -258,7 +327,9 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
           <p className="flex items-start gap-1.5">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" />
             <span>
-              {(j.target === 'buyPt' || j.target === 'buyYt' || j.target === 'mint') && j.termsIssue === 'unavailable' ? 'The market could not be read. Try again in a moment.' : j.target === 'mint' && j.termsIssue === 'pt' ? 'Your wallet must trust PT before it can receive the mint: use Enable PT on the Deposit page, then check again.' : j.target === 'lp' && j.termsIssue === 'unavailable' ? 'The pool could not be read. Try again in a moment.' : j.target === 'lp' && j.termsIssue === 'matured' ? 'The pool has closed for this maturity, so it can no longer take liquidity.' : TERMS_ISSUE_TEXT[j.termsIssue]} Your {usdc7(j.convertedUnits ?? j.receivedUnits)} is safe in your Stellar wallet. Choose what to do:
+              {ustry
+                ? `${j.termsIssue === 'unavailable' && j.termsDetail ? '' : TERMS_ISSUE_TEXT[j.termsIssue]}${j.termsDetail ? ` ${j.termsDetail}` : ''}`
+                : (j.target === 'buyPt' || j.target === 'buyYt' || j.target === 'mint') && j.termsIssue === 'unavailable' ? 'The market could not be read. Try again in a moment.' : j.target === 'mint' && j.termsIssue === 'pt' ? 'Your wallet must trust PT before it can receive the mint: use Enable PT on the Deposit page, then check again.' : j.target === 'lp' && j.termsIssue === 'unavailable' ? 'The pool could not be read. Try again in a moment.' : j.target === 'lp' && j.termsIssue === 'matured' ? 'The pool has closed for this maturity, so it can no longer take liquidity.' : TERMS_ISSUE_TEXT[j.termsIssue]} Your {heldText} is safe in your Stellar wallet. Choose what to do:
             </span>
           </p>
           {!walletMatches && (
@@ -286,7 +357,8 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
               Add with the PT I have now
             </Button>
           )}
-          {j.termsIssue === 'unavailable' && (
+          {(j.termsIssue === 'unavailable' ||
+            (ustry && ['nav', 'closed', 'route', 'trustline', 'paused', 'frozen', 'cap', 'gone'].includes(j.termsIssue))) && (
             <Button size="sm" variant="outline" className="w-full" disabled={!walletMatches} onClick={() => go()}>
               Check again
             </Button>
@@ -311,8 +383,8 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
               </Button>
             </div>
           )}
-          <Button size="sm" variant="ghost" className="w-full" onClick={() => keepInWallet(j.id)}>
-            Keep the USDC in my wallet
+          <Button size="sm" variant="ghost" className="w-full" onClick={() => (ustry ? void keepInWalletChecked(j.id) : keepInWallet(j.id))}>
+            Keep the {keptAsUstry ? 'USTRY' : 'USDC'} in my wallet
           </Button>
         </div>
       )}
@@ -353,9 +425,14 @@ export const JourneyCard = ({ journey: j }: { journey: BridgeJourney }) => {
             Wrap <ExternalLink size={10} />
           </a>
         )}
+        {j.swapHash && (
+          <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" target="_blank" rel="noreferrer" href={`${NETWORK.explorer}/tx/${j.swapHash}`}>
+            Swap <ExternalLink size={10} />
+          </a>
+        )}
         {j.depositHash && (
           <a className="inline-flex items-center gap-1 text-brand-text hover:text-foreground" target="_blank" rel="noreferrer" href={`${NETWORK.explorer}/tx/${j.depositHash}`}>
-            {j.target === 'lp' ? 'Add liquidity' : j.target === 'mint' ? 'Mint' : j.target === 'buyPt' || j.target === 'buyYt' ? 'Buy' : 'Deposit'} <ExternalLink size={10} />
+            {ustry ? USTRY_ACTION[j.target!] : j.target === 'lp' ? 'Add liquidity' : j.target === 'mint' ? 'Mint' : j.target === 'buyPt' || j.target === 'buyYt' ? 'Buy' : 'Deposit'} <ExternalLink size={10} />
           </a>
         )}
       </div>
@@ -374,6 +451,11 @@ const LIST_TITLE: Record<JourneyTarget, string> = {
   mint: 'Mints from other chains',
   buyPt: 'Buys from other chains',
   buyYt: 'Buys from other chains',
+  ustryWrap: 'Wraps from other chains',
+  ustryMint: 'Mints from other chains',
+  ustryBuyPt: 'Buys from other chains',
+  ustryBuyYt: 'Buys from other chains',
+  ustryLp: 'Liquidity from other chains',
 };
 const LIST_END: Record<JourneyTarget, string> = {
   vault: 'a fixed-rate deposit',
@@ -382,6 +464,11 @@ const LIST_END: Record<JourneyTarget, string> = {
   mint: 'PT + YT minted at par',
   buyPt: 'a market buy',
   buyYt: 'a market buy',
+  ustryWrap: 'USTRY wrapped into sUSTRY',
+  ustryMint: 'PT + YT minted from USTRY',
+  ustryBuyPt: 'a market buy',
+  ustryBuyYt: 'a market buy',
+  ustryLp: 'liquidity in the PT/USTRY pool, paired with your PT',
 };
 
 /** Journeys for one target, or several (Markets lists PT and YT buys together). */
@@ -406,16 +493,19 @@ export const JourneyList = ({ target = 'vault' }: { target?: JourneyTarget | Jou
  * — with a way back to where it is shown: the Fixed Vault (receipts) or the SR Wrapper (SR). Not
  * shown on the page that already lists it.
  */
-export const PendingJourneysBanner = ({ section }: { section: string }) => {
+export const PendingJourneysBanner = ({ section, product = 'blend' }: { section: string; product?: 'blend' | 'ustry' }) => {
   const { navigate } = useNav();
   const homeOf = (kind: string | undefined) =>
-    kind === 'sr' ? 'srwrap'
-      : kind === 'lp' ? 'liquidity'
-      : kind === 'mint' || kind === 'redeemPy' ? 'deposit'
-      : kind === 'buyPt' || kind === 'buyYt' || kind === 'sellPt' || kind === 'sellYt' ? 'markets'
+    kind === 'sr' || kind === 'ustryWrap' || kind === 'ustryUnwrap' ? 'srwrap'
+      : kind === 'lp' || kind === 'ustryLp' || kind === 'ustryLpRemove' ? 'liquidity'
+      : kind === 'mint' || kind === 'redeemPy' || kind === 'ustryMint' || kind === 'ustryCombine' ? 'deposit'
+      : kind === 'buyPt' || kind === 'buyYt' || kind === 'sellPt' || kind === 'sellYt'
+        || kind === 'ustryBuyPt' || kind === 'ustryBuyYt' || kind === 'ustrySellPt' || kind === 'ustrySellYt' ? 'markets'
       : 'vault';
-  const deposits = useJourneys(NETWORK_KEY).filter((j) => isOpen(j) && homeOf(j.target) !== section);
-  const withdrawals = useWithdrawals(NETWORK_KEY).filter((j) => isWithdrawOpen(j) && homeOf(j.source) !== section);
+  // Each product's dashboard lists only its own transfers: "Resume" must land on a page that shows it.
+  const ustry = product === 'ustry';
+  const deposits = useJourneys(NETWORK_KEY).filter((j) => isOpen(j) && isUstryTarget(j.target) === ustry && homeOf(j.target) !== section);
+  const withdrawals = useWithdrawals(NETWORK_KEY).filter((j) => isWithdrawOpen(j) && isUstrySource(j.source) === ustry && homeOf(j.source) !== section);
   if (deposits.length === 0 && withdrawals.length === 0) return null;
   const target = homeOf(deposits[0] ? deposits[0].target : withdrawals[0].source);
   const needsDecision = deposits.some((j) => j.termsIssue);

@@ -61,7 +61,7 @@ export type UstrySnapshot = {
 };
 /** Series 1's oracle accepts a sample only if it is at most this old when published. */
 const V1_PUBLISH_WINDOW_SECS = 300;
-type V2Status = {
+export type V2Status = {
   state: UstryState;
   oracle_ok: boolean;
   fresh: boolean;
@@ -102,7 +102,7 @@ const isMissingView = (e: unknown) =>
   /WasmVm, MissingValue|invoking unknown export|non-existent contract function/i.test(e instanceof Error ? e.message : String(e));
 /** The series' split cap, or `null` for an older series without the view. Any other failure
  *  (RPC down, bad response) throws, so it is never mistaken for an older series. */
-async function readSplitCap(c: UstryContractSet): Promise<bigint | null> {
+export async function readSplitCap(c: Pick<UstryContractSet, 'series'>): Promise<bigint | null> {
   try {
     return BigInt(await readContract<bigint>(c.series, 'split_cap'));
   } catch (e) {
@@ -203,6 +203,26 @@ async function readUstryV2(
     // v2 finalizes after the grace period without the feed, so it can always settle.
     cannotSettle: false,
   };
+}
+/**
+ * v2: the newest NAV observation for a series named by its contracts, read exactly as `readUstry`
+ * reads `latest`: the series' own SEP-40 oracle (`prices`, newest by timestamp), falling back to
+ * the series' last folded observation when the feed returns nothing. Null when neither reads.
+ * Used where the UI's active series cannot be assumed (cross-chain journeys).
+ */
+export async function readUstryNav(
+  c: Pick<UstryContractSet, 'series' | 'oracle' | 'asset'>,
+): Promise<Observation | null> {
+  const records = await readContract<Observation[] | null>(c.oracle, 'prices', [sep40Asset(c.asset), u32(64)]).catch(
+    () => null,
+  );
+  const history = [...(records ?? [])].sort((a, b) => Number(a.timestamp - b.timestamp));
+  if (history.length) return history.at(-1)!;
+  try {
+    return (await readContract<V2Status>(c.series, 'status')).state.last_observation;
+  } catch {
+    return null;
+  }
 }
 export async function readUstry(
   series: SeriesConfig,

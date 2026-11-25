@@ -73,23 +73,29 @@ const SrPortfolioPanel = () => {
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!SR_DEPLOYED) {
+    try {
+      if (!SR_DEPLOYED) {
+        setLoading(false);
+        return;
+      }
+      const [s, sol, r] = await Promise.all([getMarketStats(), getSolvency(), getExchangeRate()]);
+      setStats(s);
+      setSolvency(sol);
+      setRate(r);
+      if (address) {
+        const [p, l] = await Promise.all([getPortfolio(address), getLpPosition(address)]);
+        setPortfolio(p);
+        setLp(l);
+      } else {
+        setPortfolio(null);
+        setLp(null);
+      }
       setLoading(false);
-      return;
+    } catch {
+      // A failed network read keeps the last values on screen instead of an unhandled rejection
+      // (the dashboard's network banner reports the outage); the next poll retries.
+      setLoading(false);
     }
-    const [s, sol, r] = await Promise.all([getMarketStats(), getSolvency(), getExchangeRate()]);
-    setStats(s);
-    setSolvency(sol);
-    setRate(r);
-    if (address) {
-      const [p, l] = await Promise.all([getPortfolio(address), getLpPosition(address)]);
-      setPortfolio(p);
-      setLp(l);
-    } else {
-      setPortfolio(null);
-      setLp(null);
-    }
-    setLoading(false);
   }, [address]);
 
   useEffect(() => {

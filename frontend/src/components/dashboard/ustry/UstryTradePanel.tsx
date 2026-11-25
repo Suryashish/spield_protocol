@@ -36,12 +36,25 @@ import {
 } from '@/lib/ustry-market';
 import AmountField from '../sections/AmountField';
 import { tradeRoute } from '@/lib/ustry-route';
-import AssetPicker, { type PickerOption } from './AssetPicker';
+import { crossOut } from '@/lib/crosschain-route';
+import { type PickerOption } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
 import type { UstryDashboardModel } from './useUstryDashboard';
 import type { UstryMarketModel } from './useUstryMarket';
+import {
+  UstryCrossChainBuy,
+  UstryPayPicker,
+  UstrySellToChain,
+  type UstryPay,
+} from './UstryTradeCrossChain';
+import { JourneyList } from '../sections/BridgeJourney';
+import { WithdrawList } from '../sections/VaultWithdraw';
+import { withdrawChains } from '@/lib/withdrawJourney';
+import { ustryJourneyContracts } from '@/lib/ustryJourney';
 
 type Mode = 'buyPt' | 'sellPt' | 'buyYt' | 'sellYt';
+/** A cross-chain strip only previews the route; the journey card tracks its progress. */
+const IDLE: RouteProgress = { state: 'idle' };
 type Side = 'buy' | 'sell';
 type Leg = 'pt' | 'yt';
 
@@ -152,6 +165,10 @@ export default function UstryTradePanel({
   const [leg, setLeg] = useState<Leg>('pt');
   const [amount, setAmount] = useState('');
   const [asset, setAssetState] = useState<TradeAsset>(savedAsset);
+  // USDC on another chain: the chain a buy is paid from, and the chain a sale's USDC is sent to
+  // (null = a Stellar asset, chosen by `asset`).
+  const [payChain, setPayChain] = useState<number | null>(null);
+  const [receiveChain, setReceiveChain] = useState<number | null>(null);
   const [slippageBps, setSlippageBps] = useState<bigint>(DEFAULT_SLIPPAGE_BPS);
   const [result, setResult] = useState<Quote | null>(null);
   const [step, setStep] = useState<string | null>(null);
@@ -199,9 +216,63 @@ export default function UstryTradePanel({
 
   // The route strip shows this exact sequence, and the submit flow below runs it step for step.
   const route = useMemo(() => tradeRoute(side, leg, asset), [side, leg, asset]);
+
+  // USDC on another chain (Circle CCTP), on the USTRY journey engines. Only for a series a journey
+  // can act on (v2, this network, with a market); otherwise the pickers leave the chains out.
+  const series = m.activeSeries;
+  const crossOk = useMemo(() => {
+    try {
+      return !!ustryJourneyContracts(series).market;
+    } catch {
+      return false;
+    }
+  }, [series]);
+  // A cross-chain buy is its own form (`UstryCrossChainBuy`); a cross-chain sale keeps this form,
+  // quoted as a USDC sale on Stellar, and swaps only the action (`UstrySellToChain`).
+  const crossBuy = buying && crossOk && payChain !== null;
+  const crossSell = !buying && crossOk && receiveChain !== null && asset === 'usdc';
+  const sellChain = crossSell ? withdrawChains().find((s) => s.chainId === receiveChain) : undefined;
+  const receiveChainName = crossSell ? (sellChain?.name ?? 'another chain') : null;
+  // A sale to another chain: the USDC sale on Stellar, then Circle carries the USDC there. The
+  // strip previews it; the journey card below tracks it once started.
+  const sellShort = sellChain?.short;
+  const sellName = sellChain?.name;
+  const sellRoute = useMemo(
+    () =>
+      sellShort !== undefined && sellName !== undefined
+        ? crossOut(tradeRoute('sell', leg, 'usdc'), { short: sellShort, name: sellName }, false)
+        : null,
+    [sellShort, sellName, leg],
+  );
   const clearProgress = () => {
     if (doneTimer.current) clearTimeout(doneTimer.current);
     setProgress({ state: 'idle' });
+  };
+
+  /** The "Pay with" chip: a Stellar asset, or USDC on another chain. */
+  const onPay = (next: UstryPay) => {
+    if (typeof next === 'number') {
+      setPayChain(next);
+      setActionError('');
+      clearProgress();
+    } else {
+      setAsset(next);
+      setPayChain(null);
+      // The receive side shares the asset: a chain there only goes with USDC.
+      if (next !== 'usdc') setReceiveChain(null);
+    }
+    setAmount('');
+  };
+  /** The "Receive in" chip: a Stellar asset, or USDC sent to another chain. */
+  const onReceive = (next: UstryPay) => {
+    if (typeof next === 'number') {
+      // Quoted as a USDC sale on Stellar, then sent by Circle.
+      setAsset('usdc');
+      setReceiveChain(next);
+    } else {
+      setAsset(next);
+      setReceiveChain(null);
+    }
   };
 
   function setAsset(next: TradeAsset) {
@@ -561,8 +632,11 @@ export default function UstryTradePanel({
     mode === 'buyPt' && quote && quote.out > 0n && factor > 0n
       ? quote.out - ustryToFace(quote.ustry, factor)
       : 0n;
-  const guidance =
-    asset === 'ustry'
+  const guidance = crossBuy
+    ? `Paying with USDC on another chain: you send it from that chain, Circle brings it to your own Stellar wallet, then you sign on Stellar to receive it, swap it for USTRY on the Stellar DEX (bounded by the NAV) and buy ${leg.toUpperCase()}. If the price moves more than 2% against you on the way, nothing is bought until you decide.`
+    : crossSell
+      ? `Receiving on ${receiveChainName}: you sign on Stellar to sell ${leg.toUpperCase()} for USTRY, swap it for USDC on the Stellar DEX and send it, Circle carries the USDC across, then you sign once on ${receiveChainName} to receive it.`
+      : asset === 'ustry'
       ? 'One signature, straight from USTRY — the market settles in USTRY directly.'
       : asset === 'usdc'
         ? buying
@@ -575,6 +649,18 @@ export default function UstryTradePanel({
             ? 'Up to three signatures: withdraw sUSTRY to USTRY, trade, then deposit the unused slippage allowance back as sUSTRY.'
             : 'Two signatures: withdraw sUSTRY to USTRY, then trade.'
           : 'Two signatures: trade for USTRY, then deposit it as sUSTRY.';
+
+  // The trade field's token chip: a Stellar asset, or USDC on another chain.
+  const payPicker = (
+    <UstryPayPicker
+      value={payChain !== null && crossOk ? payChain : asset}
+      onChange={onPay}
+      options={PAY_OPTIONS}
+      balances={assetBalances}
+      disabled={busy}
+      chains={crossOk}
+    />
+  );
 
   return (
     <Card className="flex h-full flex-col" data-tour="ustry-trade-panel">
@@ -679,6 +765,19 @@ export default function UstryTradePanel({
           </div>
         )}
 
+        {/* Paying with USDC on another chain is its own form: the amount is on that chain, and the
+            buy happens on Stellar once Circle has delivered it. */}
+        {crossBuy && payChain !== null ? (
+          <UstryCrossChainBuy
+            chainId={payChain}
+            side={leg}
+            picker={payPicker}
+            series={series}
+            factor={factor}
+            nowMs={m.clock}
+            onSettled={() => void m.refresh()}
+          />
+        ) : (<>
         <AmountField
           label={mode === 'buyYt' ? `You spend (${NAME[asset]} max budget)` : `You pay (${payToken})`}
           value={amount}
@@ -689,21 +788,7 @@ export default function UstryTradePanel({
           }}
           balance={payBalance !== null ? fmtTok(payBalance) : undefined}
           onMax={payBalance !== null && payBalance > 0n ? () => setAmount(units(payBalance)) : undefined}
-          tokenControl={
-            buying ? (
-              <AssetPicker<TradeAsset>
-                label="Pay with"
-                value={asset}
-                onChange={(next) => {
-                  setAsset(next);
-                  setAmount('');
-                }}
-                balances={assetBalances}
-                options={PAY_OPTIONS}
-                disabled={busy}
-              />
-            ) : undefined
-          }
+          tokenControl={buying ? payPicker : undefined}
           token={buying ? undefined : payToken}
           invalid={overBalance}
         />
@@ -728,14 +813,16 @@ export default function UstryTradePanel({
               <span className="font-medium tabular-nums">
                 {quoting ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : receiveDisplay}
               </span>
+              {/* One choice, like the pay side: a Stellar asset, or USDC sent to another chain. */}
               {!buying && (
-                <AssetPicker<TradeAsset>
-                  label="Receive in"
-                  value={asset}
-                  onChange={setAsset}
-                  balances={assetBalances}
+                <UstryPayPicker
+                  direction="receive"
+                  value={crossSell && receiveChain !== null ? receiveChain : asset}
+                  onChange={onReceive}
                   options={RECEIVE_OPTIONS}
+                  balances={assetBalances}
                   disabled={busy}
+                  chains={crossOk}
                 />
               )}
             </span>
@@ -788,6 +875,13 @@ export default function UstryTradePanel({
 
           {quote?.error && amountValid && <p className="mt-2 text-xs text-ember-text">{quote.error}</p>}
 
+          {crossSell && amountValid && quote && !quote.error && quote.out > 0n && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Paid on Stellar, then sent to your {receiveChainName} wallet by Circle, less its fee. You
+              see the exact amount before you confirm.
+            </p>
+          )}
+
           {!buying && asset === 'usdc' && amountValid && !!nav && navIsStale(nav, m.c.maxAge, m.clock / 1000) && (
             <p data-testid="ustry-stale-nav-note" className="mt-2 text-xs leading-relaxed text-muted-foreground">
               {staleNavNote(Math.max(0, Math.floor(m.clock / 1000 - Number(nav.timestamp))))}
@@ -802,11 +896,23 @@ export default function UstryTradePanel({
           )}
         </div>
 
-        <FundRoute
-          route={route}
-          progress={progress}
-          preview={amountValid && !!quote && !quote.error && quote.out > 0n}
-        />
+        {/* A sale to another chain shows its whole route, bridge leg included, as a preview: the
+            journey card below tracks that one's steps. */}
+        {crossSell ? (
+          sellRoute && (
+            <FundRoute
+              route={sellRoute}
+              progress={IDLE}
+              preview={amountValid && !overBalance && !!quote && !quote.error && quote.out > 0n}
+            />
+          )
+        ) : (
+          <FundRoute
+            route={route}
+            progress={progress}
+            preview={amountValid && !!quote && !quote.error && quote.out > 0n}
+          />
+        )}
 
         {overBalance && (
           <p className="text-xs text-destructive">That is more {payToken} than this wallet holds.</p>
@@ -839,6 +945,9 @@ export default function UstryTradePanel({
           </div>
         )}
 
+        {/* A sale to another chain has its own fixed guard (a floor at most 1% under each quote,
+            a pause at 2% worse than reviewed), stated in its confirm dialog. */}
+        {!crossSell && (
         <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <div className="flex items-center gap-1.5 text-muted-foreground">
             <span>Max slippage</span>
@@ -864,6 +973,7 @@ export default function UstryTradePanel({
             ))}
           </div>
         </div>
+        )}
 
         {blocked && amountValid && <p className="text-xs leading-relaxed text-ember-text">{blocked}</p>}
         {actionError && <p className="text-xs leading-relaxed text-destructive">{actionError}</p>}
@@ -878,6 +988,30 @@ export default function UstryTradePanel({
             <Button className="w-full" disabled variant="secondary">
               Switch your wallet network
             </Button>
+          ) : crossSell && receiveChain !== null ? (
+            // Selling to another chain: the review, the confirm dialog and the journey live there.
+            <UstrySellToChain
+              chainId={receiveChain}
+              side={leg}
+              amount={amountValid && !overBalance ? entered : 0n}
+              series={series}
+              disabled={
+                busy ||
+                !d ||
+                !amountValid ||
+                quoting ||
+                noFill ||
+                !!quote?.error ||
+                overBalance ||
+                matured ||
+                !!blocked
+              }
+              onStarted={() => {
+                setAmount('');
+                setActionError('');
+              }}
+              onSettled={() => void m.refresh()}
+            />
           ) : (
             <Button
               className="w-full"
@@ -903,6 +1037,11 @@ export default function UstryTradePanel({
             </Button>
           )}
         </div>
+        </>)}
+
+        {/* Buys paid from, and sales sent to, other chains: in progress, paused, or just finished. */}
+        <JourneyList target={['ustryBuyPt', 'ustryBuyYt']} />
+        <WithdrawList source={['ustrySellPt', 'ustrySellYt']} />
       </CardContent>
     </Card>
   );

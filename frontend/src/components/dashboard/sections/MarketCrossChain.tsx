@@ -48,13 +48,27 @@ import {
   toStellarUnits,
   type TermsIssue,
   ytWrapAmount,
+  type JourneyStart,
 } from '@/lib/bridgeJourney';
 import { advanceJourney, readSrTerms, solveYtFaceOnMarket } from '@/lib/bridgeJourneyRunner';
 import { burnableUnits, fetchStellarSourceFeeBps, maxBurnPerMessage, stellarBurnFee } from '@/lib/stellarCctp';
 import { createWithdrawal, withdrawChains, withdrawConversionFor, withdrawStore } from '@/lib/withdrawJourney';
 import { advanceWithdrawal, type EvmHandle } from '@/lib/withdrawJourneyRunner';
+import { blendTradeRoute } from '@/lib/blend-route';
+import {
+  crossIn,
+  MIN_STELLAR_XLM,
+  arrivalLabel,
+  burnFailedAfterSendText,
+  burnPendingText,
+  standardWait,
+  trackedBurn,
+  MIN_CROSS_OUT_UNITS,
+  TOO_SMALL_TO_SEND,
+} from '@/lib/crosschain-route';
 import AmountField from './AmountField';
 import { NetworkIcon } from './networkIcons';
+import FundRoute from '../ustry/FundRoute';
 
 /**
  * The Markets trade panel's cross-chain halves, on the same engines as the Fixed Vault, the SR
@@ -69,7 +83,7 @@ import { NetworkIcon } from './networkIcons';
  * reviewed, and every stop leaves the funds in the user's own Stellar wallet.
  */
 
-const MIN_XLM = 3;
+const MIN_XLM = MIN_STELLAR_XLM;
 
 const Notice = ({ tone, children }: { tone: 'error' | 'muted'; children: React.ReactNode }) => (
   <div className={cn(
@@ -272,9 +286,11 @@ export const CrossChainBuy = ({
     ? 'This series has no market to buy from.'
     : conversion === undefined
       ? 'This market takes a different USDC from the one Circle delivers, so bridged USDC could not buy here.'
-      : activeSeries.expiry - nowSecs < BRIDGE_MARGIN_SECS[src.mode]
-        ? 'The market closes before a transfer could safely finish. Buy with USDC on Stellar instead.'
-        : null;
+      : nowSecs >= activeSeries.expiry
+        ? 'This series has matured, so its market is closed.'
+        : activeSeries.expiry - nowSecs < BRIDGE_MARGIN_SECS[src.mode]
+          ? 'The market closes before a transfer could safely finish. Buy with USDC on Stellar instead.'
+          : null;
   /** What reaches the market, in the series' USDC: null while the testnet conversion is quoted. */
   const arrive = conversion ? swapOut : expected;
   const swapUnfair = Boolean(conversion) && swapOut !== null && expected > 0n && swapOut < swapFloor(expected);
@@ -294,6 +310,19 @@ export const CrossChainBuy = ({
   const noFill = preview !== null && !issue && preview.out <= 0n;
   const busy = phase !== 'idle';
   const sourceName = src.source?.name ?? 'the source chain';
+  // "How your funds move": USDC on the source chain, Circle CCTP to the Stellar wallet (and the
+  // testnet conversion), then the same Stellar buy as the panel's own (PT: one router signature;
+  // YT: wrap, then buy). A preview only: the journey card tracks the steps once it runs.
+  const sourceShort = src.source?.short;
+  const sourceChainName = src.source?.name;
+  const sourceSolana = src.isSolana;
+  const convert = Boolean(conversion);
+  const route = useMemo(
+    () => (sourceShort && sourceChainName
+      ? crossIn(blendTradeRoute('buy', side, 'usdc'), { short: sourceShort, name: sourceChainName, solana: sourceSolana }, convert)
+      : null),
+    [sourceShort, sourceChainName, sourceSolana, side, convert],
+  );
 
   useEffect(() => {
     if (!conversion || expected <= 0n) {
@@ -470,23 +499,12 @@ export const CrossChainBuy = ({
     setFailed(false);
     if (!c) return;
     const toastId = toast.push({ kind: 'pending', title: `Buy ${word} from ${sourceName}`, message: 'Confirm in your wallet…' });
-    let hash: string;
-    try {
-      hash = await src.burn({ amountUnits: cf.sendUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); } });
-    } catch (e) {
-      setPhase('idle');
-      setFailed(true);
-      const text = e instanceof Error ? e.message : 'Nothing was sent.';
-      setMessage(text);
-      toast.update(toastId, { kind: 'error', title: 'Buy not started', message: text });
-      return;
-    }
-    // The USDC is on its way: save the journey first, so it can always resume.
-    journeyStore.add(createJourney({
-      id: hash,
+    // Every journey field is fixed BEFORE the burn, so nothing can throw once the USDC is sent.
+    const sourceChain = src.source!;
+    const journeyPlan: Omit<JourneyStart, 'id'> = {
       environment: env,
-      sourceChainShort: src.source!.short,
-      sourceChainName: src.source!.name,
+      sourceChainShort: sourceChain.short,
+      sourceChainName: sourceChain.name,
       mode: src.mode,
       amount: formatTokenUnits(cf.sendUnits, 6, 6).replaceAll(',', ''),
       amountUnits: cf.sendUnits.toString(),
@@ -508,12 +526,41 @@ export const CrossChainBuy = ({
       pt: c.pt,
       yieldEngine: c.yieldEngine,
       router: c.router,
-    }, Date.now()));
+    };
+    const outcome = await trackedBurn(
+      (onSubmitted) => src.burn({ amountUnits: cf.sendUnits, recipient: cf.recipient, maxFee: cf.maxFee, onStatus: (status, text) => { setPhase(status); setMessage(text); }, onSubmitted }),
+      // The USDC is on its way from here: the journey is saved first, so it can always resume.
+      (id) => {
+        journeyStore.add(createJourney({ ...journeyPlan, id }, Date.now()));
+        setPhase('journey');
+        setMessage(`Sent from ${sourceChain.name}. Waiting for it to confirm…`);
+        toast.update(toastId, { message: `Sent from ${sourceChain.name}. Waiting for it to confirm…` });
+      },
+    );
+    if (outcome.kind === 'notSent') {
+      setPhase('idle');
+      setFailed(true);
+      const text = outcome.error instanceof Error ? outcome.error.message : 'Nothing was sent.';
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Buy not started', message: text });
+      return;
+    }
+    if (outcome.kind === 'failedAfterSend') {
+      setPhase('idle');
+      setFailed(true);
+      const text = burnFailedAfterSendText(sourceChain.name, outcome.error);
+      setMessage(text);
+      toast.update(toastId, { kind: 'error', title: 'Buy needs a check', message: text });
+      return;
+    }
+    const hash = outcome.hash;
     setAmount('');
     setPhase('journey');
     setMessage(side === 'pt'
       ? `Sent. Waiting for Circle, then you sign on Stellar to receive${conversion ? ', convert' : ''} and buy.`
       : `Sent. Waiting for Circle, then you sign on Stellar to receive${conversion ? ', convert' : ''}, wrap and buy.`);
+    // Sent but not confirmed yet: Circle attests it once it lands; the journey waits for that.
+    if (outcome.kind === 'pending') setMessage(burnPendingText(sourceChain.name));
     const j = await advanceJourney(hash);
     setPhase('idle');
     src.refreshBalance();
@@ -543,13 +590,18 @@ export const CrossChainBuy = ({
     setMessage('');
     void src.connect().catch((e) => { setFailed(true); setMessage(e instanceof Error ? e.message : 'Could not connect.'); });
   };
+  // A closed product never asks for a wallet: it says so first, and the button stays disabled.
+  const closed = !busy && Boolean(blocked);
   const onClick = () => {
+    if (closed) return;
     if (!stellar.isConnected) return stellar.openWalletPicker();
     if (!src.address) return connectSource();
     void review();
   };
 
-  const cta = !stellar.isConnected
+  const cta = closed
+    ? 'Not available here'
+    : !stellar.isConnected
     ? 'Connect Stellar wallet'
     : !src.address
       ? `Connect ${sourceName} wallet`
@@ -567,7 +619,7 @@ export const CrossChainBuy = ({
                             : swapUnfair ? 'No fair conversion right now'
                               : noFill ? 'The pool cannot fill this size'
                                 : `Buy ${word} from ${sourceName}`;
-  const disabled = busy || (stellar.isConnected && Boolean(src.address) && (
+  const disabled = busy || closed || (stellar.isConnected && Boolean(src.address) && (
     !stellar.onCorrectNetwork || Boolean(blocked) || amountUnits <= 0n || overBalance || src.feeStatus !== 'ready' ||
     needsTrustline || needsPt || Boolean(readinessIssue) || Boolean(issue) || swapUnfair || noFill ||
     previewLoading || !preview || (Boolean(conversion) && swapOut === null)
@@ -585,7 +637,7 @@ export const CrossChainBuy = ({
         disabled={busy}
         tokenControl={
           <span className="flex shrink-0 items-center gap-1.5">
-            {!src.address && (
+            {!src.address && !closed && (
               <button
                 type="button"
                 onClick={connectSource}
@@ -620,36 +672,65 @@ export const CrossChainBuy = ({
         </div>
       ) : null}
 
-      <div className="flex justify-center"><ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden /></div>
+      {/* Same divider and "You receive" box as the Stellar buy (incl. its PT fixed-return and YT
+          leverage lines), so switching "Pay with" to another chain changes only where the USDC
+          comes from. */}
+      <div className="flex justify-center">
+        <ArrowDown className="h-4 w-4 text-muted-foreground" aria-hidden />
+      </div>
 
       <div className="rounded-lg border bg-muted/30 p-3 text-sm">
         <div className="flex items-center justify-between">
-          <span className="text-muted-foreground">You receive ({word})</span>
-          <span className="font-medium tabular-nums" data-testid="crosschain-buy-out">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <span>You receive ({word})</span>
+          </span>
+          <span className="flex items-center gap-2 font-medium tabular-nums" data-testid="crosschain-buy-out">
             {previewLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : out !== null ? `≈ ${formatTokenUnits(out, 7, 4)}` : noFill ? 'no quote' : '—'}
           </span>
         </div>
+        {side === 'yt' && leverage > 0 && out !== null && arrive !== null && (
+          <div className="mt-2.5 space-y-2 text-xs">
+            <div className="flex items-center gap-1.5 font-medium text-emerald-500">
+              <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span>≈ {leverage.toFixed(1)}× yield exposure, no liquidation risk</span>
+              <InfoTooltip
+                size={11}
+                content={`${formatTokenUnits(out, 7, 4)} YT collects 100% of the floating yield on $${formatTokenUnits(out, 7, 4)} of underlying for ${Math.max(0, Math.ceil((activeSeries.expiry - nowSecs) / 86_400))} more days.`}
+              />
+            </div>
+            <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-foreground">
+              <div className="flex items-center justify-between font-medium">
+                <span>Actual cost to your wallet:</span>
+                <span className="tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                  ≈ {formatTokenUnits(preview?.used ?? arrive, 7, 4)} USDC
+                </span>
+              </div>
+              {preview?.used !== undefined && preview.used < arrive && (
+                <p className="mt-1 text-[11px] leading-tight text-amber-600 dark:text-amber-500" data-testid="yt-depth-note">
+                  The pool can only sell ≈ {formatTokenUnits(out, 7, 4)} YT right now. Only ≈ {formatTokenUnits(preview.used, 7, 4)} USDC
+                  is spent; the other ≈ {formatTokenUnits(arrive - preview.used, 7, 4)} USDC stays in your Stellar wallet. Send less to avoid bridging it.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
         {side === 'pt' && out !== null && arrive !== null && out > arrive && (
           <p className="mt-2 text-xs text-muted-foreground">
-            ≈ +{formatTokenUnits(out - arrive, 7, 4)} USDC fixed return at maturity on the {formatTokenUnits(arrive, 7, 4)} USDC that arrives
-          </p>
-        )}
-        {side === 'yt' && leverage > 0 && (
-          <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-500">
-            <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            ≈ {leverage.toFixed(1)}× yield exposure, no liquidation risk
-          </p>
-        )}
-        {side === 'yt' && out !== null && arrive !== null && preview?.used !== undefined && preview.used < arrive && (
-          <p className="mt-2 text-xs text-amber-600 dark:text-amber-500" data-testid="yt-depth-note">
-            The pool can only sell ≈ {formatTokenUnits(out, 7, 4)} YT right now. Only ≈ {formatTokenUnits(preview.used, 7, 4)} USDC
-            is spent; the other ≈ {formatTokenUnits(arrive - preview.used, 7, 4)} USDC stays in your Stellar wallet. Send less to avoid bridging it.
+            ≈ +{formatTokenUnits(out - arrive, 7, 4)} USDC fixed return at maturity (on the {formatTokenUnits(arrive, 7, 4)} USDC that arrives)
           </p>
         )}
         {noFill && (
           <p className="mt-2 text-xs text-muted-foreground">The pool can&apos;t fill that size right now. Try a smaller amount.</p>
         )}
       </div>
+
+      {route && (
+        <FundRoute
+          route={route}
+          progress={{ state: 'idle' }}
+          preview={amountUnits > 0n && !overBalance && !blocked && !noFill}
+        />
+      )}
 
       <div className="space-y-1.5 well rounded-lg p-3 text-[12.5px]">
         <div className="flex justify-between" data-testid="arrives-row">
@@ -676,11 +757,11 @@ export const CrossChainBuy = ({
                 <button key={m} type="button" disabled={busy} aria-pressed={src.mode === m} onClick={() => src.setMode(m)}
                   className={cn('flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]', src.mode === m ? 'border-brand/50 bg-brand/10 text-brand-text' : 'border-border text-muted-foreground')}>
                   {m === 'fast' ? <Zap size={11} /> : <CircleGauge size={11} />}
-                  {m === 'fast' ? 'Seconds' : '~15–20 min'}
+                  {m === 'fast' ? 'Seconds' : standardWait(src.source?.short)}
                 </button>
               ))}
             </span>
-          ) : <span>{src.mode === 'fast' ? 'In seconds' : '~15–20 min'}</span>}
+          ) : <span>{arrivalLabel(src.source?.short, src.mode)}</span>}
         </div>
         {conversion && (
           <div className="flex justify-between gap-3" data-testid="conversion-row">
@@ -709,7 +790,7 @@ export const CrossChainBuy = ({
       {blocked && <Notice tone="error">{blocked}</Notice>}
       {swapUnfair && <Notice tone="error">The Stellar exchange cannot convert this amount at a fair price right now. Try a smaller amount or again shortly.</Notice>}
       {issue && <Notice tone="error">{issue === 'unavailable' ? 'The market could not be read. Try again in a moment.' : TERMS_ISSUE_TEXT[issue]}</Notice>}
-      {readinessIssue && <Notice tone="error">{readinessIssue}</Notice>}
+      {readinessIssue && !closed && <Notice tone="error">{readinessIssue}</Notice>}
       {src.feeStatus === 'error' && <Notice tone="error">{src.feeError} Buys from other chains pause until Circle&apos;s fee can be read.</Notice>}
       {needsTrustline && (
         <div className="space-y-2">
@@ -891,7 +972,7 @@ export const SellToChain = ({
       if (max !== null && burn > max) throw new Error(`Circle limits one transfer to ${formatTokenUnits(max, 7, 2)} USDC. Sell a smaller amount.`);
       const { fee } = stellarBurnFee(burn, await fetchStellarSourceFeeBps(getCctpConfig(NETWORK_KEY), chain.domain));
       const arrives = (burn - fee) / 10n;
-      if (arrives <= 0n) throw new Error('This amount is too small to send.');
+      if (arrives < MIN_CROSS_OUT_UNITS) throw new Error(TOO_SMALL_TO_SEND);
       setReview({ amount, quote, usdc, burn, fee, arrives, matured: isMatured });
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not check the sale.');
@@ -983,7 +1064,7 @@ export const SellToChain = ({
                   )}
                   {conversion && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Converted on Stellar</span><b>1-for-1, at least 99%</b></div>}
                   <div className="flex justify-between gap-4"><span className="text-muted-foreground">Circle fee</span><b>{formatTokenUnits(review.fee, 7, 4)} USDC</b></div>
-                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 4)} USDC</b></div>
+                  <div className="flex justify-between gap-4"><span className="text-muted-foreground">You receive on {chain?.name}</span><b>≈ {formatTokenUnits(review.arrives, 6, 6)} USDC</b></div>
                 </div>
                 <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
                   You sign on Stellar to {review.matured ? 'redeem' : 'sell'}{side === 'yt' ? ', unwrap' : ''}{conversion ? ', convert' : ''}, approve and send,

@@ -14,12 +14,36 @@ import {
   fetchStellarSourceFeeBps,
   maxBurnPerMessage,
   receiveOnEvm,
+  ReceivePendingError,
   simulateEvmReceive,
   stellarBurnFee,
   stellarTxStatus,
   STELLAR_DOMAIN,
 } from './stellarCctp';
-import { isWithdrawOpen, withdrawStore, type WithdrawJourney } from './withdrawJourney';
+import {
+  isUstrySource,
+  isWithdrawOpen,
+  keepUstryInWallet,
+  withdrawStore,
+  USTRY_ACTION_SETTLE_MS,
+  USTRY_SWAP_SETTLE_MS,
+  type WithdrawJourney,
+} from './withdrawJourney';
+import { tokensFor } from './ustry';
+import {
+  BUSY_TEXT,
+  checkUstryExitSwap,
+  defaultUstryDeps,
+  isTerminalFailure,
+  resolveSubmitted,
+  UNCLEAR,
+  ustryJourneyBusy,
+  USTRY_REDEEM_MIN_BPS,
+  USTRY_TRADE_MIN_BPS,
+  type UstryDeps,
+  type UstrySwapQuote,
+  type UstryTerms,
+} from './ustryJourney';
 
 /**
  * What the `exitingPt` stage sells and what it receives, per source:
@@ -75,6 +99,8 @@ export type WithdrawDeps = {
   receive: (j: WithdrawJourney, message: Hex, attestation: Hex, evm: EvmHandle) => Promise<string>;
   nowMs: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** For `source: 'ustry*'`: the USTRY series / market / swap operations (default: the chain). */
+  ustry?: UstryDeps;
 };
 
 const toBig = (v: unknown): bigint => {
@@ -206,6 +232,14 @@ export const advanceWithdrawal = async (
     if (j) j = save({ error: null });
     while (j && isWithdrawOpen(j)) {
       const burnUsdc = cctpUsdcContract(j.environment);
+
+      // ── USTRY sources: exit into USTRY, then swap it into USDC (then the shared burn path) ─────
+      if (isUstrySource(j.source) && (j.stage === 'removing' || j.stage === 'exitingPt' || j.stage === 'redeeming' || j.stage === 'swapping')) {
+        const step = await ustryWithdrawStep(j, d, opts, save);
+        j = step.j;
+        if (step.stop) break;
+        continue;
+      }
 
       // ── 0a. (liquidity) Remove the LP shares into PT + SR in the Stellar wallet ─────────────────
       if (j.stage === 'removing') {
@@ -446,14 +480,19 @@ export const advanceWithdrawal = async (
       // ── 3. Size the burn, then let Circle's contract take it ───────────────────────────────────
       if (j.stage === 'approving') {
         const available = BigInt((j.convert ? j.convertedUnits : j.redeemedUnits) ?? '0');
-        const amount = burnableUnits(depositAmount(available, await d.balance(j, burnUsdc)));
+        const held = await d.balance(j, burnUsdc);
+        // USTRY sources: only the USDC above the balance before this journey's swap is its own.
+        const spendable = isUstrySource(j.source) && j.swapOutBefore != null ? held - BigInt(j.swapOutBefore) : held;
+        const amount = burnableUnits(depositAmount(available, spendable));
+        // USTRY sources: these pauses can be closed (`closeUstryBeforeSend`), keeping what is left.
+        const closable = isUstrySource(j.source) ? 'USTRY_CLOSE:' : '';
         if (amount <= 0n) {
-          j = pause('None of the redeemed USDC is left in this wallet to send.');
+          j = pause(`${closable}None of the redeemed USDC is left in this wallet to send.`);
           break;
         }
         const max = await d.maxBurn(j);
         if (max !== null && amount > max) {
-          j = pause(`Circle limits one transfer to ${usd7(max)} USDC. Redeem to Stellar instead, or send it in parts from your wallet.`);
+          j = pause(`${closable}Circle limits one transfer to ${usd7(max)} USDC. Redeem to Stellar instead, or send it in parts from your wallet.`);
           break;
         }
         const { maxFee } = stellarBurnFee(amount, await d.feeBps(j));
@@ -482,8 +521,10 @@ export const advanceWithdrawal = async (
           // FAILED, or expired without landing: it can never land now, so a fresh burn is safe.
           j = save({ burnHash: null, burnSubmittedAt: null });
         }
-        if ((await d.balance(j!, burnUsdc)) < amount) {
-          j = pause('Your Stellar wallet no longer holds the USDC to send.');
+        const burnHeld = await d.balance(j!, burnUsdc);
+        const burnable = isUstrySource(j!.source) && j!.swapOutBefore != null ? burnHeld - BigInt(j!.swapOutBefore) : burnHeld;
+        if (burnable < amount) {
+          j = pause(`${isUstrySource(j!.source) ? 'USTRY_CLOSE:' : ''}Your Stellar wallet no longer holds the USDC to send.`);
           break;
         }
         if ((await d.allowance(j!)) < amount) {
@@ -566,7 +607,11 @@ export const advanceWithdrawal = async (
         } catch (e) {
           // It may have landed even though the wallet reported an error.
           if (await d.nonceUsed(current, nonce).catch(() => false)) j = save({ stage: 'complete', error: null });
-          else throw e;
+          else if (e instanceof ReceivePendingError) {
+            // Sent and still confirming: keep its hash on the card and wait; it is never resent.
+            j = save({ receiveHash: e.hash, error: e.message });
+            break;
+          } else throw e;
         }
         continue;
       }
@@ -578,4 +623,438 @@ export const advanceWithdrawal = async (
     setRunning(id, false);
   }
   return j;
+};
+
+// ── USTRY sources ───────────────────────────────────────────────────────────────────────────────
+
+type Step = { j: WithdrawJourney | undefined; stop: boolean };
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const clampTo = (v: bigint, max: bigint) => (v < 0n ? 0n : v > max ? max : v);
+/** Allows a fill up to 1% better than expected; anything beyond is not swept into the journey. */
+const capOf = (expected: bigint) => (expected * 10_100n) / 10_000n;
+const NO_EXIT_MARKERS = { ptExitStartedAt: null, ptExitPtBefore: null, ptExitUsdcBefore: null, actionSignedAt: null, ptExitHash: null } as const;
+const NO_REMOVE_MARKERS = { removeStartedAt: null, removeLpBefore: null, removePtBefore: null, removeSrBefore: null, actionSignedAt: null, removeHash: null } as const;
+const NO_UNWRAP_MARKERS = { actionStartedAt: null, actionInBefore: null, actionUstryBefore: null, actionSignedAt: null, redeemHash: null } as const;
+const NO_SWAP_MARKERS = { swapStartedAt: null, swapSubmittedAt: null, swapInBefore: null, swapOutBefore: null, swapHash: null } as const;
+const SETTLING = 'The transaction was sent and may still confirm. It is safe in your Stellar wallet either way; check again in a minute.';
+const SWAP_SETTLING = 'The swap was sent and may still confirm. Your USTRY is safe in your Stellar wallet; check again in a minute.';
+const bigOf = (v: unknown): bigint | null => (typeof v === 'bigint' ? v : null);
+
+type Resolved = { kind: 'landed'; patch: Partial<WithdrawJourney> } | { kind: 'notLanded' | 'pending' | 'unclear' };
+
+/** Did this withdrawal's swap (started earlier) land? Decided from its hash. */
+async function resolveWithdrawSwap(j: WithdrawJourney, d: WithdrawDeps, u: UstryDeps): Promise<Resolved> {
+  const c = j.ustry!;
+  const usdc = cctpUsdcContract(j.environment);
+  const swapIn = BigInt(j.swapInUnits ?? '0');
+  const r = await resolveSubmitted(u, j, {
+    hash: j.swapHash,
+    at: j.swapSubmittedAt,
+    nowMs: d.nowMs(),
+    settleMs: USTRY_SWAP_SETTLE_MS,
+    kind: 'swap',
+    inputDropped: async () => swapIn > 0n && BigInt(j.swapInBefore ?? '0') - (await d.balance(j, c.asset)) >= (swapIn * 99n) / 100n,
+    outputRose: async () => (await d.balance(j, usdc)) > BigInt(j.swapOutBefore ?? '0'),
+  });
+  if (r.state !== 'landed') return { kind: r.state };
+  let got = r.received;
+  if (got === undefined) {
+    // The amount is not in a result we could read: the USDC rise, capped at what this swap
+    // could pay, so a concurrent payment is never counted (or burned) as the journey's.
+    const delta = clampTo((await d.balance(j, usdc)) - BigInt(j.swapOutBefore ?? '0'), BigInt(j.swapQuoteUnits ?? '0'));
+    got = delta > 0n ? delta : BigInt(j.swapMinUnits ?? '0');
+  }
+  return { kind: 'landed', patch: { stage: 'approving', redeemedUnits: got.toString(), error: null } };
+}
+
+/**
+ * One step of a USTRY withdrawal: the exit (`removing` / `exitingPt` / `redeeming`) pays USTRY
+ * into the wallet, `swapping` turns exactly that USTRY into Circle's USDC, then the shared path
+ * (`approving` → `burning` → `attesting` → `receiving`) sends it.
+ *
+ * Before the first signature the whole way out is checked (`checkUstryExitSwap`: trustlines, a
+ * fair NAV-bounded route for the USTRY it will pay, under the swap cap and Circle's limit), so a
+ * journey that could not finish pauses with nothing moved; and it waits while another USTRY
+ * journey of the same wallet is mid-step. Every transaction's hash is saved right before it is
+ * sent, and a resume decides from that hash whether it landed (`resolveSubmitted`): never sent
+ * twice, never mistaken by a payment arriving meanwhile.
+ */
+async function ustryWithdrawStep(
+  j: WithdrawJourney,
+  d: WithdrawDeps,
+  opts: WithdrawOptions,
+  save: (patch: Partial<WithdrawJourney>) => WithdrawJourney | undefined,
+): Promise<Step> {
+  const u = d.ustry ?? defaultUstryDeps;
+  const pause = (error: string): Step => ({ j: save({ error }), stop: true });
+  const next = (patch: Partial<WithdrawJourney>): Step => ({ j: save(patch), stop: false });
+  const c = j.ustry;
+  if (!c) return pause('This withdrawal has no USTRY series to act on.');
+  if (c.version !== 2) return pause('Series 1 cannot be sent to another chain: its exits need a fresh NAV. Use the USTRY dashboard instead.');
+  const usdc = cctpUsdcContract(j.environment);
+  const outcomeOf = async (hash: string) => {
+    const o = await (u.txOutcome ?? defaultUstryDeps.txOutcome!)(j, hash, 'contract').catch(() => null);
+    return o?.status === 'SUCCESS' ? o.value : undefined;
+  };
+  /** A started exit: did it land? `pending` / `unclear` pause; `landed` hands back the value. */
+  const resolveExit = (hash: string | null | undefined, inputDropped: () => Promise<boolean>, outputRose: () => Promise<boolean>) =>
+    resolveSubmitted(u, j, { hash, at: j.actionSignedAt, nowMs: d.nowMs(), settleMs: USTRY_ACTION_SETTLE_MS, kind: 'contract', inputDropped, outputRose });
+  /** Never take a first snapshot while another USTRY journey of this wallet is moving funds. */
+  const busy = (): Step | null => {
+    const b = ustryJourneyBusy(j.id, j.recipient, j.environment);
+    return b ? pause(BUSY_TEXT(b)) : null;
+  };
+  const readTerms = async (): Promise<UstryTerms | string> => {
+    try {
+      return await u.terms(j);
+    } catch (e) {
+      return `The series could not be read (${errMsg(e)}). Nothing has moved; try again in a moment.`;
+    }
+  };
+  /**
+   * Runs a signed exit. Its hash is saved right before it is sent. Only a failure after which it
+   * can never land clears the markers; anything else is resolved from the hash on resume.
+   */
+  const signedRun = async (
+    run: (onSigned: (hash: string) => void) => Promise<string>,
+    clear: Partial<WithdrawJourney>,
+    hashKey: 'removeHash' | 'ptExitHash' | 'redeemHash',
+  ): Promise<string> => {
+    let signed = false;
+    try {
+      const hash = await run((h) => {
+        signed = true;
+        save({ actionSignedAt: d.nowMs(), [hashKey]: h } as Partial<WithdrawJourney>);
+      });
+      save({ [hashKey]: hash } as Partial<WithdrawJourney>);
+      return hash;
+    } catch (e) {
+      if (isTerminalFailure(e, signed)) save(clear);
+      throw e;
+    }
+  };
+
+  // ── Liquidity: remove the LP shares into PT + USTRY ──────────────────────────────────────────
+  if (j.stage === 'removing') {
+    const afterRemove = (value: unknown, ptDelta: bigint, usDelta: bigint, ptClaim: bigint, usClaim: bigint): Partial<WithdrawJourney> => {
+      // `remove_liquidity` returns (pt_out, asset_out); balance deltas (capped) only as a fallback.
+      const tuple = Array.isArray(value) && typeof value[0] === 'bigint' && typeof value[1] === 'bigint' ? (value as bigint[]) : null;
+      const ptOut = tuple ? tuple[0] : clampTo(ptDelta, capOf(ptClaim));
+      const usOut = tuple ? tuple[1] : clampTo(usDelta, capOf(usClaim));
+      return {
+        stage: j.ptExit === 'usdc' && ptOut > 0n ? 'exitingPt' : 'swapping',
+        ptOutUnits: ptOut.toString(),
+        srOutUnits: usOut.toString(),
+        ustryUnits: usOut.toString(),
+        error: null,
+      };
+    };
+    const started = !!(j.removeStartedAt && j.removeLpBefore != null && j.removePtBefore != null && j.removeSrBefore != null);
+    if (started) {
+      const r = await resolveExit(
+        j.removeHash,
+        async () => (await u.lpPosition(j)).shares < BigInt(j.removeLpBefore!),
+        async () => (await d.balance(j, c.asset)) > BigInt(j.removeSrBefore!) || (await d.balance(j, c.pt)) > BigInt(j.removePtBefore!),
+      );
+      if (r.state === 'landed') {
+        const ptDelta = (await d.balance(j, c.pt)) - BigInt(j.removePtBefore!);
+        const usDelta = (await d.balance(j, c.asset)) - BigInt(j.removeSrBefore!);
+        return next(afterRemove(r.value, ptDelta, usDelta, BigInt(j.ptOutUnits ?? '0'), BigInt(j.ustryExpectedUnits ?? '0')));
+      }
+      if (r.state === 'pending') return pause(SETTLING);
+      if (r.state === 'unclear') return pause(UNCLEAR(j.removeHash));
+    } else {
+      const b = busy();
+      if (b) return b;
+    }
+    const pos = await u.lpPosition(j);
+    // Never more than the journey was started for, nor than the wallet still holds.
+    const shares = depositAmount(BigInt(j.lpShares ?? '0'), pos.shares);
+    if (shares <= 0n) return pause('This wallet no longer holds the liquidity to remove.');
+    const terms = await readTerms();
+    if (typeof terms === 'string') return pause(terms);
+    const m = terms.market;
+    if (!m) return pause('The pool could not be read. Nothing has moved; try again in a moment.');
+    const ptClaim = (pos.pt * shares) / pos.shares;
+    const usClaim = (pos.asset * shares) / pos.shares;
+    const matured = d.nowMs() / 1000 >= c.expiry;
+    // What this sends: the USTRY side, plus the PT side when it is sold (before maturity) or
+    // redeemed (after it, once the series is final). Checked before anything moves.
+    let ptUstry = 0n;
+    if (j.ptExit === 'usdc' && ptClaim > 0n)
+      ptUstry = !matured ? await u.sellOut(j, 'sell_pt', ptClaim) : terms.finalized ? tokensFor(ptClaim, terms.storedFactor) : 0n;
+    const check = await checkUstryExitSwap(u, j, usClaim + ptUstry, await d.maxBurn(j));
+    if (check.issue !== null) return pause(check.issue);
+    // 1% under the pro-rata claim. After a clawback the pool pays pro-rata from what it holds,
+    // so a claim-based floor would always revert: then no floor, as the dashboard does.
+    const minPt = m.custodyOk ? (ptClaim * 99n) / 100n : 0n;
+    const minUs = m.custodyOk ? (usClaim * 99n) / 100n : 0n;
+    const [ptBefore, usBefore] = await Promise.all([d.balance(j, c.pt), d.balance(j, c.asset)]);
+    save({
+      ...NO_REMOVE_MARKERS,
+      removeStartedAt: d.nowMs(),
+      removeLpBefore: pos.shares.toString(),
+      removePtBefore: ptBefore.toString(),
+      removeSrBefore: usBefore.toString(),
+      lpShares: shares.toString(),
+      ptOutUnits: ptClaim.toString(),
+      ustryExpectedUnits: usClaim.toString(),
+    });
+    const hash = await signedRun((onSigned) => u.removeLiquidity(j, shares, minPt, minUs, onSigned), NO_REMOVE_MARKERS, 'removeHash');
+    const value = await outcomeOf(hash);
+    const [ptAfter, usAfter] = await Promise.all([
+      d.balance(j, c.pt).catch(() => ptBefore + minPt),
+      d.balance(j, c.asset).catch(() => usBefore + minUs),
+    ]);
+    return next(afterRemove(value, ptAfter - ptBefore, usAfter - usBefore, ptClaim, usClaim));
+  }
+
+  // ── PT / YT exit: combine or redeem at the series, or sell on the market ──────────────────────
+  if (j.stage === 'exitingPt') {
+    const fromLp = j.source === 'ustryLpRemove';
+    const isYt = j.source === 'ustrySellYt';
+    const inToken = isYt ? c.yt : c.pt;
+    const word = isYt ? 'YT' : 'PT';
+    const ptOut = BigInt(j.ptOutUnits ?? '0');
+    const usSide = fromLp ? BigInt(j.srOutUnits ?? '0') : 0n;
+    const afterExit = (got: bigint): Partial<WithdrawJourney> => ({
+      stage: 'swapping',
+      ptUsdcUnits: got.toString(),
+      ustryUnits: (usSide + got).toString(),
+      error: null,
+    });
+    /** The exit's USTRY: the contract's return value (redeem / sell), else the capped rise. */
+    const gotOf = (value: unknown, delta: bigint, expected: bigint, minimum: bigint) => {
+      const v = bigOf(value);
+      if (v !== null && v >= 0n) return v;
+      const capped = clampTo(delta, capOf(expected));
+      return capped > 0n ? capped : minimum;
+    };
+    const started = !!(j.ptExitStartedAt && j.ptExitPtBefore != null && j.ptExitUsdcBefore != null);
+    if (started) {
+      const r = await resolveExit(
+        j.ptExitHash,
+        async () => ptOut > 0n && BigInt(j.ptExitPtBefore!) - (await d.balance(j, inToken)) >= (ptOut * 99n) / 100n,
+        async () => (await d.balance(j, c.asset)) > BigInt(j.ptExitUsdcBefore!),
+      );
+      if (r.state === 'landed') {
+        const delta = (await d.balance(j, c.asset)) - BigInt(j.ptExitUsdcBefore!);
+        return next(afterExit(gotOf(r.value, delta, BigInt(j.ustryExpectedUnits ?? '0'), (BigInt(j.ustryExpectedUnits ?? '0') * USTRY_TRADE_MIN_BPS) / 10_000n)));
+      }
+      if (r.state === 'pending') return pause(SETTLING);
+      if (r.state === 'unclear') return pause(UNCLEAR(j.ptExitHash));
+    } else if (!fromLp) {
+      const b = busy();
+      if (b) return b;
+    }
+    const matured = d.nowMs() / 1000 >= c.expiry;
+    if (isYt && matured) return pause('This series has matured, so YT can no longer be sold. Its earned yield stays claimable on Stellar. Cancel to keep your YT.');
+    const terms = await readTerms();
+    if (typeof terms === 'string') return pause(terms);
+    // A combine always redeems at the series; a PT sale after maturity redeems PT at face.
+    const redeem = j.source === 'ustryCombine' || (!isYt && matured);
+    const inHeld = await d.balance(j, inToken);
+    // Liquidity: only the PT the removal paid (above the balance before it), never the wallet's own.
+    let amount = depositAmount(ptOut, fromLp && j.removePtBefore != null ? inHeld - BigInt(j.removePtBefore) : inHeld);
+    // Liquidity's PT side cannot leave right now: the user may keep the PT and send the USTRY side.
+    const KEEP = ' Or keep the PT in your Stellar wallet and send only the USTRY side.';
+    const block = (msg: string) => pause(fromLp ? `PT_KEEP:${msg}${KEEP}` : msg);
+    if (redeem) {
+      if (terms.frozen)
+        return block('The series is frozen: it holds less USTRY than it owes (likely an issuer clawback), so it pays nothing until that is restored. Your PT is safe in your Stellar wallet.');
+      if (!terms.finalized) {
+        if (j.source === 'ustryCombine') {
+          // Until the series is final, a redemption burns equal YT too.
+          amount = depositAmount(amount, await d.balance(j, c.yt));
+          if (amount <= 0n && matured)
+            return pause('This series has matured but is not finalized yet, and redeeming PT alone needs it final. Finalize it from the USTRY dashboard, then continue. Nothing has moved.');
+        } else {
+          return block(fromLp
+            ? 'This series has matured but is not finalized yet, so the PT cannot be redeemed alone. Finalize it from the USTRY dashboard and continue.'
+            : 'This series has matured but is not finalized yet, so the PT cannot be redeemed alone. Finalize it from the USTRY dashboard, then continue, or cancel and keep your PT. Nothing has moved.');
+        }
+      }
+    }
+    if (amount <= 0n) {
+      if (fromLp)
+        return next({ stage: 'swapping', ptUsdcUnits: '0', ustryUnits: usSide.toString(), error: 'The PT from this liquidity is no longer in your wallet; continuing with the USTRY side.' });
+      return pause(`This wallet no longer holds the ${j.source === 'ustryCombine' && !terms.finalized ? 'PT and YT' : word} to ${redeem ? 'redeem' : 'sell'}.`);
+    }
+    let expected: bigint;
+    if (redeem) {
+      // `redeem` pays exactly ⌊face × stored factor⌋ in USTRY.
+      expected = tokensFor(amount, terms.storedFactor);
+      if (expected <= 0n) return block('This amount is too small to redeem.');
+    } else {
+      const m = terms.market;
+      if (!m) return block('The market could not be read. Try again in a moment.');
+      if (m.paused) return block(`The market is paused right now. Your ${word} is safe in your Stellar wallet; try again later.`);
+      if (!m.custodyOk) return block(`Trading is frozen: the pool holds less than its reserves (likely an issuer clawback). Your ${word} is safe in your Stellar wallet.`);
+      // A YT sale recombines at the series, which pays nothing while its custody is short.
+      if (isYt && terms.frozen)
+        return pause('The series is frozen: it holds less USTRY than it owes (likely an issuer clawback), so YT cannot be sold until that is restored. Your YT is safe in your Stellar wallet.');
+      expected = await u.sellOut(j, isYt ? 'sell_yt' : 'sell_pt', amount);
+      if (expected <= 0n) return block(`The market cannot buy your ${word} right now. It is safe in your Stellar wallet; try again shortly.`);
+      // The market can move between review and sale. More than 2% less than reviewed stops.
+      if (!opts.acceptPtPrice && j.ptQuoteUnits && j.ptQuoteFor && BigInt(j.ptQuoteFor) > 0n) {
+        const reviewed = (BigInt(j.ptQuoteUnits) * amount) / BigInt(j.ptQuoteFor);
+        if (expected < (reviewed * 98n) / 100n) {
+          const fmt = (x: bigint) => (Number(x) / 1e7).toFixed(4);
+          return pause(fromLp
+            ? `PT_PRICE:Selling your PT now pays ${fmt(expected)} USTRY, below the ${fmt(reviewed)} you reviewed. Sell at the new price, or keep the PT in your Stellar wallet and send only the USTRY side.`
+            : `PT_PRICE:Selling your ${word} now pays ${fmt(expected)} USTRY, below the ${fmt(reviewed)} you reviewed. Sell at the new price, or cancel and keep your ${word}.`);
+        }
+      }
+    }
+    // Before the first signature, the whole way out must be open (liquidity checked it at removal).
+    if (!fromLp) {
+      const check = await checkUstryExitSwap(u, j, expected, await d.maxBurn(j));
+      if (check.issue !== null) return pause(check.issue);
+    }
+    const minOut = (expected * (redeem ? USTRY_REDEEM_MIN_BPS : USTRY_TRADE_MIN_BPS)) / 10_000n;
+    const [inBefore, usBefore] = await Promise.all([d.balance(j, inToken), d.balance(j, c.asset)]);
+    save({
+      ...NO_EXIT_MARKERS,
+      ptExitStartedAt: d.nowMs(),
+      ptExitPtBefore: inBefore.toString(),
+      ptExitUsdcBefore: usBefore.toString(),
+      ptOutUnits: amount.toString(),
+      ustryExpectedUnits: expected.toString(),
+    });
+    const hash = await signedRun(
+      (onSigned) => (redeem ? u.redeem(j, amount, minOut, onSigned) : u.sell(j, isYt ? 'sell_yt' : 'sell_pt', amount, minOut, onSigned)),
+      NO_EXIT_MARKERS,
+      'ptExitHash',
+    );
+    const value = await outcomeOf(hash);
+    const delta = (await d.balance(j, c.asset).catch(() => usBefore)) - usBefore;
+    return next(afterExit(gotOf(value, delta, expected, minOut)));
+  }
+
+  // ── sUSTRY: withdraw the receipts into USTRY, one for one ────────────────────────────────────
+  if (j.stage === 'redeeming') {
+    const planned = BigInt(j.srShares ?? '0');
+    const started = !!(j.actionStartedAt && j.actionInBefore != null && j.actionUstryBefore != null);
+    if (started) {
+      const r = await resolveExit(
+        j.redeemHash,
+        async () => planned > 0n && BigInt(j.actionInBefore!) - (await d.balance(j, c.receipt)) >= (planned * 99n) / 100n,
+        async () => (await d.balance(j, c.asset)) > BigInt(j.actionUstryBefore!),
+      );
+      // `withdraw_receipts` pays exactly the receipts withdrawn.
+      if (r.state === 'landed') return next({ stage: 'swapping', ustryUnits: planned.toString(), error: null });
+      if (r.state === 'pending') return pause(SETTLING);
+      if (r.state === 'unclear') return pause(UNCLEAR(j.redeemHash));
+    } else {
+      const b = busy();
+      if (b) return b;
+    }
+    const amount = depositAmount(planned, await d.balance(j, c.receipt));
+    if (amount <= 0n) return pause('This wallet no longer holds the sUSTRY to unwrap.');
+    const terms = await readTerms();
+    if (typeof terms === 'string') return pause(terms);
+    if (terms.frozen)
+      return pause('The series is frozen: it holds less USTRY than it owes (likely an issuer clawback), so it pays nothing until that is restored. Your sUSTRY is safe in your Stellar wallet.');
+    const check = await checkUstryExitSwap(u, j, amount, await d.maxBurn(j));
+    if (check.issue !== null) return pause(check.issue);
+    const [inBefore, usBefore] = await Promise.all([d.balance(j, c.receipt), d.balance(j, c.asset)]);
+    save({
+      ...NO_UNWRAP_MARKERS,
+      actionStartedAt: d.nowMs(),
+      actionInBefore: inBefore.toString(),
+      actionUstryBefore: usBefore.toString(),
+      srShares: amount.toString(),
+      ustryExpectedUnits: amount.toString(),
+    });
+    await signedRun((onSigned) => u.withdrawReceipts(j, amount, onSigned), NO_UNWRAP_MARKERS, 'redeemHash');
+    return next({ stage: 'swapping', ustryUnits: amount.toString(), error: null });
+  }
+
+  // ── swapping: this journey's USTRY into Circle's USDC ────────────────────────────────────────
+  if (j.swapStartedAt && j.swapInBefore != null && j.swapOutBefore != null) {
+    const r = await resolveWithdrawSwap(j, d, u);
+    if (r.kind === 'landed') return next(r.patch);
+    if (r.kind === 'pending') return pause(SWAP_SETTLING);
+    if (r.kind === 'unclear') return pause(`USTRY_SWAP:${UNCLEAR(j.swapHash)}`);
+  }
+  const planned = BigInt(j.ustryUnits ?? '0');
+  // The wallet's USTRY before this journey's first exit: what is below it was there before and
+  // is never swapped, even if the journey's own USTRY was moved away meanwhile.
+  const baseline = j.source === 'ustryLpRemove' ? j.removeSrBefore : j.source === 'ustryUnwrap' ? j.actionUstryBefore : j.ptExitUsdcBefore;
+  const usHeld = await d.balance(j, c.asset);
+  const amount = depositAmount(planned, baseline != null ? usHeld - BigInt(baseline) : usHeld);
+  if (amount <= 0n) return pause('USTRY_SWAP:None of the USTRY from this withdrawal is left in your Stellar wallet to send.');
+  try {
+    const missing = await u.missingTrustlines(j);
+    if (missing.length) return pause(`USTRY_SWAP:Add a ${missing.join(' and ')} trustline to your Stellar wallet first. Your USTRY is safe in your Stellar wallet.`);
+  } catch (e) {
+    return pause(`USTRY_SWAP:${errMsg(e)} Your USTRY is safe in your Stellar wallet.`);
+  }
+  // Snapshots first, then a fresh quote right before the signature (a quote is valid for 30 s).
+  const [usBefore, usdcBefore] = await Promise.all([d.balance(j, c.asset), d.balance(j, usdc)]);
+  let q: UstrySwapQuote;
+  try {
+    q = await u.quoteSwap(j, 'sell', amount, await u.nav(j).catch(() => null));
+  } catch (e) {
+    return pause(`USTRY_SWAP:The exchange cannot swap your USTRY into USDC right now: ${errMsg(e)} Your USTRY is safe in your Stellar wallet: try again shortly, or keep it.`);
+  }
+  const max = await d.maxBurn(j);
+  if (max !== null && q.output > max)
+    return pause(`USTRY_SWAP:Circle limits one transfer to ${usd7(max)} USDC, below what this USTRY swaps into. Keep the USTRY, or swap and send it in parts.`);
+  save({
+    ...NO_SWAP_MARKERS,
+    swapStartedAt: d.nowMs(),
+    swapInBefore: usBefore.toString(),
+    swapOutBefore: usdcBefore.toString(),
+    swapInUnits: amount.toString(),
+    swapQuoteUnits: q.output.toString(),
+    swapMinUnits: q.minimum.toString(),
+  });
+  let submitted = false;
+  let hash: string;
+  try {
+    hash = await u.swap(j, q, (h) => {
+      submitted = true;
+      // Saved BEFORE submission: a resume asks the network about exactly this transaction.
+      save({ swapSubmittedAt: d.nowMs(), swapHash: h });
+    });
+  } catch (e) {
+    if (isTerminalFailure(e, submitted)) save({ ...NO_SWAP_MARKERS });
+    throw e;
+  }
+  const outcome = await (u.txOutcome ?? defaultUstryDeps.txOutcome!)(j, hash, 'swap').catch(() => null);
+  const delta = clampTo((await d.balance(j, usdc).catch(() => usdcBefore)) - usdcBefore, q.output);
+  const got = outcome?.status === 'SUCCESS' && outcome.received !== undefined ? outcome.received : delta > 0n ? delta : q.minimum;
+  return next({ stage: 'approving', swapHash: hash, redeemedUnits: got.toString() });
+}
+
+/**
+ * **Keep the USTRY, after checking**: as `keepUstryInWallet`, but first resolves a swap this
+ * withdrawal sent. One that landed is recorded and the journey goes on to send the USDC (nothing
+ * is closed); one still pending, or unclear, refuses with the reason in `error`; one that failed
+ * or expired is cleared, then the journey closes with `keptUstry`.
+ */
+export const keepUstryInWalletChecked = async (id: string, opts: { deps?: WithdrawDeps } = {}): Promise<WithdrawJourney | undefined> => {
+  const j = withdrawStore.get(id);
+  if (!j || !isUstrySource(j.source) || j.stage !== 'swapping') return j;
+  if (!j.swapHash) {
+    keepUstryInWallet(id);
+    return withdrawStore.get(id);
+  }
+  if (running.has(id)) return j;
+  const d = opts.deps ?? defaultWithdrawDeps;
+  setRunning(id, true);
+  try {
+    const r = await resolveWithdrawSwap(j, d, d.ustry ?? defaultUstryDeps);
+    if (r.kind === 'landed') return withdrawStore.update(id, r.patch);
+    if (r.kind === 'pending') return withdrawStore.update(id, { error: SWAP_SETTLING });
+    if (r.kind === 'unclear') return withdrawStore.update(id, { error: `USTRY_SWAP:${UNCLEAR(j.swapHash)}` });
+    withdrawStore.update(id, { ...NO_SWAP_MARKERS });
+    keepUstryInWallet(id);
+    return withdrawStore.get(id);
+  } catch (e) {
+    return withdrawStore.update(id, { error: errMsg(e) });
+  } finally {
+    setRunning(id, false);
+  }
 };

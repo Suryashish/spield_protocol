@@ -18,8 +18,9 @@ import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { CrossChainBuy, MarketPayPicker, SellToChain, type MarketPay } from './MarketCrossChain';
 import { WithdrawList, type ReceiveOn } from './VaultWithdraw';
 import { JourneyList } from './BridgeJourney';
-import { withdrawChains } from '@/lib/withdrawJourney';
+import { withdrawChains, withdrawConversionFor } from '@/lib/withdrawJourney';
 import { blendTradeRoute } from '@/lib/blend-route';
+import { crossOut } from '@/lib/crosschain-route';
 import { useSeries } from '@/context/SeriesContext';
 import { useWallet } from '@/context/WalletContext';
 import { useNav } from '@/context/NavContext';
@@ -27,7 +28,7 @@ import { useTxAction } from '@/lib/useTxAction';
 import { fromBaseUnits, toBaseUnits } from '@/lib/soroban';
 import { buyPtCard, buyYtCard } from '@/lib/shareCard';
 import { setupSrPtTrustline } from '@/lib/horizon';
-import { SR_CONTRACTS, SR_DEPLOYED } from '@/lib/config';
+import { NETWORK_KEY, SR_CONTRACTS, SR_DEPLOYED } from '@/lib/config';
 import {
   getExchangeRate,
   getMarketStats,
@@ -162,7 +163,6 @@ const SrTradePanel = () => {
     },
     [],
   );
-  const route = useMemo(() => blendTradeRoute(side, asset, cashAsset), [side, asset, cashAsset]);
   const [stats, setStats] = useState<SrMarketStats | null>(null);
   const [portfolio, setPortfolio] = useState<SrPortfolio | null>(null);
   const [rate, setRate] = useState<bigint>(10n ** 12n);
@@ -183,12 +183,17 @@ const SrTradePanel = () => {
   const [quoting, setQuoting] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (!SR_DEPLOYED) return;
-    const [s, r] = await Promise.all([getMarketStats(), getExchangeRate()]);
-    setStats(s);
-    setRate(r);
-    setRateReady(true);
-    if (address) setPortfolio(await getPortfolio(address));
+    try {
+      if (!SR_DEPLOYED) return;
+      const [s, r] = await Promise.all([getMarketStats(), getExchangeRate()]);
+      setStats(s);
+      setRate(r);
+      setRateReady(true);
+      if (address) setPortfolio(await getPortfolio(address));
+    } catch {
+      // A failed network read keeps the last values on screen instead of an unhandled rejection
+      // (the dashboard's network banner reports the outage); the next poll retries.
+    }
   }, [address]);
 
   useEffect(() => {
@@ -199,7 +204,7 @@ const SrTradePanel = () => {
 
   // The series' own expiry as well as the market's: if the market read fails, a matured series
   // must still show as closed rather than live until the chain refuses.
-  const { isCurrentEnded } = useSeries();
+  const { isCurrentEnded, activeSeries } = useSeries();
   const matured = isMatured(stats) || isCurrentEnded;
 
   const mode: Mode = modeOf(side, asset);
@@ -240,9 +245,20 @@ const SrTradePanel = () => {
   // swaps only the action button (`SellToChain`).
   const crossBuy = buying && payChain !== null;
   const crossSell = !buying && cashAsset === 'usdc' && receiveOn !== 'stellar';
-  const receiveChainName = typeof receiveOn === 'number'
-    ? (withdrawChains().find((s) => s.chainId === receiveOn)?.name ?? 'another chain')
-    : null;
+  const receiveChain = typeof receiveOn === 'number' ? withdrawChains().find((s) => s.chainId === receiveOn) : undefined;
+  const receiveChainName = typeof receiveOn === 'number' ? (receiveChain?.name ?? 'another chain') : null;
+  // The route strip. A sale to another chain is the same Stellar route, then Circle CCTP to that
+  // chain (with the testnet conversion into Circle's USDC first, where the market pays another).
+  const sellToShort = crossSell ? receiveChain?.short : undefined;
+  const sellToName = crossSell ? receiveChain?.name : undefined;
+  const seriesUsdc = activeSeries.contracts?.usdc;
+  const sellConvert = Boolean(seriesUsdc && withdrawConversionFor(NETWORK_KEY, seriesUsdc));
+  const route = useMemo(() => {
+    const stellar = blendTradeRoute(side, asset, cashAsset);
+    return sellToShort && sellToName
+      ? crossOut(stellar, { short: sellToShort, name: sellToName }, sellConvert)
+      : stellar;
+  }, [side, asset, cashAsset, sellToShort, sellToName, sellConvert]);
   const payToken = buying ? cashToken : mode === 'sellYt' ? 'YT' : 'PT';
   const getToken = mode === 'buyPt' ? 'PT' : mode === 'buyYt' ? 'YT' : cashToken;
 
@@ -740,10 +756,10 @@ const SrTradePanel = () => {
 
         {/* How the funds actually move: through Blend (USDC) or straight to the market (SR), and
             how many wallet signatures that takes. Animates while previewing, tracks the trade. */}
-        {/* Not on a matured series: the market is closed, so there is no route to show. Not for a
-            sale to another chain either: the strip has no bridge leg, and the journey card below
-            shows every step of that one instead. */}
-        {!matured && !crossSell && (
+        {/* Not on a matured series: the market is closed, so there is no route to show. A sale to
+            another chain shows its whole route, Circle CCTP included, as a preview: its journey card
+            below tracks the steps once it runs. */}
+        {!matured && (!crossSell || Boolean(sellToShort)) && (
           <FundRoute
             route={route}
             progress={progress}

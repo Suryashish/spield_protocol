@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import type { StellarAsset } from './bridgeJourney';
+import type { StellarAsset, UstryJourneyContracts } from './bridgeJourney';
 import { CCTP_USDC, USDC_CONVERSION, cctpUsdcContract } from './bridgeJourney';
 import type { NetworkKey } from './series';
 import { getCctpConfig, isSolanaSource, type CctpSource } from './cctp';
@@ -33,6 +33,8 @@ export type WithdrawStage =
   | 'redeeming'
   /** Testnet only: swap the vault's USDC into Circle's USDC, the one CCTP burns. */
   | 'converting'
+  /** USTRY sources only: swap the USTRY the exit paid into Circle's USDC (NAV-bounded). */
+  | 'swapping'
   /** Let Circle's TokenMessengerMinter take the amount (Circle's flow approves before burning). */
   | 'approving'
   /** Burn on Stellar for the user's EVM address. */
@@ -43,10 +45,27 @@ export type WithdrawStage =
   | 'receiving'
   | 'complete';
 
-export type WithdrawSource = 'receipt' | 'sr' | 'lp' | 'redeemPy' | 'sellPt' | 'sellYt';
+/**
+ * The `ustry*` sources are the USTRY product. Each exit pays USTRY into the wallet, which is then
+ * swapped into Circle's USDC on the Stellar exchange (stage `swapping`) and sent:
+ *  - `ustryUnwrap`: series `withdraw_receipts` (sUSTRY → USTRY, 1:1), stage `redeeming`;
+ *  - `ustryCombine`: series `redeem` (PT + YT before finalization, PT alone after), `exitingPt`;
+ *  - `ustrySellPt` / `ustrySellYt`: a market sale (PT after maturity is redeemed at face once the
+ *    series is finalized), `exitingPt`;
+ *  - `ustryLpRemove`: `remove_liquidity` into PT + USTRY (`removing`), then the PT side is sold or
+ *    redeemed (`exitingPt`) or kept.
+ */
+export type WithdrawSource =
+  | 'receipt' | 'sr' | 'lp' | 'redeemPy' | 'sellPt' | 'sellYt'
+  | 'ustryUnwrap' | 'ustryCombine' | 'ustrySellPt' | 'ustrySellYt' | 'ustryLpRemove';
 
 /** Sources whose first step is a router/market exit of PT or YT (the `exitingPt` stage). */
 export const EXIT_FIRST: readonly WithdrawSource[] = ['redeemPy', 'sellPt', 'sellYt'];
+
+export const USTRY_SOURCES: readonly WithdrawSource[] = ['ustryUnwrap', 'ustryCombine', 'ustrySellPt', 'ustrySellYt', 'ustryLpRemove'];
+/** USTRY sources whose first step is the `exitingPt` stage. */
+export const USTRY_EXIT_FIRST: readonly WithdrawSource[] = ['ustryCombine', 'ustrySellPt', 'ustrySellYt'];
+export const isUstrySource = (s: WithdrawSource | undefined): boolean => !!s && USTRY_SOURCES.includes(s);
 
 export type WithdrawJourney = {
   id: string;
@@ -99,6 +118,36 @@ export type WithdrawJourney = {
   ptExitHash?: string | null;
   /** USDC the PT turned into, 7-decimal. */
   ptUsdcUnits?: string | null;
+
+  // -- `source: 'ustry*'` (see `ustryJourney.ts`). These sources reuse the fields above in USTRY:
+  //    `srShares` = sUSTRY receipts to unwrap; `ptOutUnits` = PT face / PT / YT to exit;
+  //    `srOutUnits` = USTRY the LP removal paid; `ptUsdcUnits` = USTRY the PT/YT exit paid;
+  //    `removeSrBefore` / `ptExitUsdcBefore` = USTRY balance snapshots; `ptQuoteUnits` = USTRY
+  //    the reviewed sale paid for `ptQuoteFor` PT / YT; `redeemedUnits` = USDC the swap paid. --
+  /** The USTRY series' contracts, stored at start. Set exactly when the source is a USTRY one. */
+  ustry?: UstryJourneyContracts;
+  /** Set when an exit transaction was signed (it may still land for ~180 s after). */
+  actionSignedAt?: number | null;
+  /** `ustryUnwrap`: started-marker and the USTRY balance before the withdrawal. */
+  actionStartedAt?: number | null;
+  actionInBefore?: string | null;
+  actionUstryBefore?: string | null;
+  /** The most USTRY the current exit should pay (an over-delivery beyond it is not swept up). */
+  ustryExpectedUnits?: string | null;
+  /** USTRY this journey's exits produced, to be swapped into USDC. */
+  ustryUnits?: string | null;
+  swapInUnits?: string | null;
+  swapQuoteUnits?: string | null;
+  swapMinUnits?: string | null;
+  swapStartedAt?: number | null;
+  swapSubmittedAt?: number | null;
+  swapInBefore?: string | null;
+  swapOutBefore?: string | null;
+  swapHash?: string | null;
+  /** The user closed the journey at the swap and kept the USTRY on Stellar. */
+  keptUstry?: boolean;
+  /** The user closed the journey before any burn (nothing left to send, or over Circle's limit). */
+  closedUnsent?: boolean;
   /** The receipt id for `source: 'receipt'` (-1 for an SR withdrawal). */
   receiptId: number;
   /** What the receipt still owed / what the SR was worth when the journey started, 7-decimal. */
@@ -156,13 +205,35 @@ export type WithdrawStart = Pick<
   | 'expectedPayout' | 'destChainId' | 'destChainName' | 'destShort' | 'destDomain' | 'destRpcUrl'
   | 'destExplorer' | 'destNativeSymbol' | 'destAddress' | 'convert' | 'source' | 'sr' | 'srShares'
   | 'market' | 'router' | 'pt' | 'expiry' | 'lpShares' | 'ptExit' | 'ptQuoteUnits' | 'ptQuoteFor'
-  | 'yieldEngine' | 'ptOutUnits'
+  | 'yieldEngine' | 'ptOutUnits' | 'ustry'
 >;
 
 export const createWithdrawal = (start: WithdrawStart, nowMs: number): WithdrawJourney => ({
   ...start,
   id: `w-${start.environment}-${start.source && start.source !== 'receipt' ? start.source : start.receiptId}-${nowMs}`,
-  stage: start.source === 'lp' ? 'removing' : start.source && EXIT_FIRST.includes(start.source) ? 'exitingPt' : 'redeeming',
+  stage: start.source === 'lp' || start.source === 'ustryLpRemove'
+    ? 'removing'
+    : start.source && (EXIT_FIRST.includes(start.source) || USTRY_EXIT_FIRST.includes(start.source))
+      ? 'exitingPt'
+      : 'redeeming',
+  ...(start.ustry
+    ? {
+        actionSignedAt: null,
+        actionStartedAt: null,
+        actionInBefore: null,
+        actionUstryBefore: null,
+        ustryExpectedUnits: null,
+        ustryUnits: null,
+        swapInUnits: null,
+        swapQuoteUnits: null,
+        swapMinUnits: null,
+        swapStartedAt: null,
+        swapSubmittedAt: null,
+        swapInBefore: null,
+        swapOutBefore: null,
+        swapHash: null,
+      }
+    : {}),
   startedAt: nowMs,
   updatedAt: nowMs,
   removeStartedAt: null,
@@ -297,18 +368,69 @@ export const useWithdrawals = (network: NetworkKey): WithdrawJourney[] => {
 export const keepPtAndContinue = (id: string) => {
   const j = withdrawStore.get(id);
   if (!j || j.stage !== 'exitingPt' || j.ptExitStartedAt) return;
+  if (j.source === 'ustryLpRemove') {
+    // USTRY liquidity: the USTRY side the removal paid goes on to the swap; the PT stays.
+    withdrawStore.update(id, { ptExit: 'keep', stage: 'swapping', ptUsdcUnits: '0', ustryUnits: j.srOutUnits ?? '0', error: null });
+    return;
+  }
+  if (isUstrySource(j.source)) return;
   withdrawStore.update(id, { ptExit: 'keep', stage: 'redeeming', ptUsdcUnits: '0', error: null });
 };
 
 /**
  * Cancel a sale or redemption that has not started selling (e.g. it paused on a worse price).
  * Nothing has moved yet, so the PT / YT simply stays in the wallet.
+ *
+ * USTRY sources can also be cancelled at their first step before it started (a pre-check paused
+ * them: NAV, route, size, Circle limit): `ustryUnwrap` at `redeeming`, `ustryLpRemove` at
+ * `removing`, the others at `exitingPt`.
  */
 export const cancelBeforeExit = (id: string) => {
   const j = withdrawStore.get(id);
-  if (!j || !j.source || !EXIT_FIRST.includes(j.source) || j.stage !== 'exitingPt' || j.ptExitStartedAt) return;
+  if (!j || !j.source) return;
+  const ok = EXIT_FIRST.includes(j.source)
+    ? j.stage === 'exitingPt' && !j.ptExitStartedAt
+    : USTRY_EXIT_FIRST.includes(j.source)
+      ? j.stage === 'exitingPt' && !j.ptExitStartedAt && !j.ustryUnits
+      : j.source === 'ustryUnwrap'
+        ? j.stage === 'redeeming' && !j.actionStartedAt
+        : j.source === 'ustryLpRemove'
+          ? j.stage === 'removing' && !j.removeStartedAt
+          : false;
+  if (!ok) return;
   withdrawStore.update(id, { stage: 'complete', cancelled: true, error: null });
 };
+
+/**
+ * USTRY sources: stop at the swap and keep the USTRY the exit paid in the Stellar wallet (e.g. the
+ * exchange has no fair route, or the NAV is unavailable). Nothing has been burned; the journey
+ * closes with `keptUstry`. Refused while a swap that was submitted could still land.
+ */
+export const keepUstryInWallet = (id: string, nowMs = Date.now()) => {
+  const j = withdrawStore.get(id);
+  if (!j || !isUstrySource(j.source) || j.stage !== 'swapping') return;
+  if (j.swapSubmittedAt && nowMs - j.swapSubmittedAt < USTRY_SWAP_SETTLE_MS) return;
+  // A swap that was sent and not yet resolved may have landed (the wallet would hold USDC, not
+  // USTRY): `keepUstryInWalletChecked` (withdrawJourneyRunner) resolves it from its hash first.
+  if (j.swapHash) return;
+  withdrawStore.update(id, { stage: 'complete', keptUstry: true, error: null });
+};
+
+/**
+ * USTRY sources: close a withdrawal that cannot send (nothing of it is left to burn, or it is over
+ * Circle's limit), before any burn was signed. Whatever USDC of it remains stays in the Stellar
+ * wallet; the journey closes with `closedUnsent`.
+ */
+export const closeUstryBeforeSend = (id: string) => {
+  const j = withdrawStore.get(id);
+  if (!j || !isUstrySource(j.source) || j.burnHash || !(j.stage === 'approving' || j.stage === 'burning')) return;
+  withdrawStore.update(id, { stage: 'complete', closedUnsent: true, error: null });
+};
+
+/** A submitted DEX swap (90 s time bound) may land until this long after it was submitted. */
+export const USTRY_SWAP_SETTLE_MS = 3 * 60 * 1000;
+/** A signed Soroban action (180 s time bound) may land until this long after it was signed. */
+export const USTRY_ACTION_SETTLE_MS = 4 * 60 * 1000;
 
 /** An open withdrawal already working on this receipt (so its Redeem button must not run again). */
 export const openWithdrawalFor = (all: WithdrawJourney[], receiptId: number, vault: string) =>

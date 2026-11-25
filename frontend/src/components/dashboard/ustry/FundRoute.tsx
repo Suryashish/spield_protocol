@@ -1,6 +1,7 @@
 import { Fragment, type CSSProperties } from 'react';
-import { ArrowLeftRight, Building2, Check, Landmark, Layers, Package, Repeat2, X, Zap } from 'lucide-react';
+import { ArrowLeftRight, Building2, Check, Droplets, Globe2, Landmark, Layers, Package, Repeat2, X, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { NetworkIcon } from '../sections/networkIcons';
 import type { FundRoute as Route, RouteEdge, RouteNodeKind } from '@/lib/ustry-route';
 
 /**
@@ -21,8 +22,12 @@ export type RouteProgress =
   | { state: 'done' }
   | { state: 'failed'; step: number };
 
-function Glyph({ kind }: { kind: RouteNodeKind }) {
+function Glyph({ kind, chain }: { kind: RouteNodeKind; chain?: string }) {
   switch (kind) {
+    case 'chain':
+      return chain ? <NetworkIcon chainSymbol={chain} size={22} /> : <Globe2 size={15} strokeWidth={2} />;
+    case 'lp':
+      return <Droplets size={15} strokeWidth={2} />;
     case 'usdc':
       return <span className="font-display text-[15px] leading-none font-semibold">$</span>;
     case 'ustry':
@@ -55,24 +60,31 @@ const DISC: Record<RouteNodeKind, string> = {
   ptyt: 'border-border bg-card text-foreground',
   // SR is a share of a USDC position in Blend: USDC's colour, its own glyph.
   sr: 'border-usdc/30 bg-usdc/10 text-usdc-text',
+  // USDC on another chain: the chain's own icon fills the disc.
+  chain: 'border-usdc/30 bg-card text-usdc-text',
+  lp: 'border-brand/30 bg-brand/10 text-brand-text',
 };
 
 function Connector({
   edge,
   status,
   preview,
+  dense,
 }: {
   edge: RouteEdge;
   status: 'pending' | 'active' | 'done' | 'failed';
   preview: boolean;
+  /** Four or more nodes: the pill shows only its icon (the venue is in its tooltip and caption). */
+  dense: boolean;
 }) {
-  // USDC itself moving (a DEX swap, or a Blend supply/withdrawal) runs in USDC's colour.
-  const dex = edge.kind === 'dex' || edge.kind === 'blend';
+  // USDC itself moving (a DEX swap, a Blend supply/withdrawal, or Circle moving it between chains)
+  // runs in USDC's colour.
+  const dex = edge.kind === 'dex' || edge.kind === 'blend' || edge.kind === 'cctp';
   const running = status === 'active' || (status === 'pending' && preview);
   return (
     <li
       aria-hidden="true"
-      className="relative mx-1 mt-[18px] h-[2px] min-w-12 flex-1 self-start"
+      className={cn('relative mt-[18px] h-[2px] flex-1 self-start', dense ? 'mx-0 min-w-3' : 'mx-1 min-w-6 sm:min-w-12')}
       data-status={status}
     >
       <span className="absolute inset-0 rounded-full bg-border" />
@@ -92,8 +104,10 @@ function Connector({
         </span>
       )}
       <span
+        title={edge.label}
         className={cn(
-          'absolute top-1/2 left-1/2 z-10 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium whitespace-nowrap shadow-float-sm transition-colors duration-300',
+          'absolute top-1/2 left-1/2 z-10 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border py-0.5 text-[10px] leading-none font-medium whitespace-nowrap shadow-float-sm transition-colors duration-300',
+          dense ? 'px-1' : 'px-1.5',
           status === 'failed'
             ? 'border-danger/40 bg-card text-danger-text'
             : status === 'active'
@@ -105,6 +119,8 @@ function Connector({
       >
         {status === 'failed' ? (
           <X size={10} />
+        ) : edge.kind === 'cctp' ? (
+          <Globe2 size={10} />
         ) : edge.kind === 'blend' ? (
           <Building2 size={10} />
         ) : dex ? (
@@ -114,8 +130,8 @@ function Connector({
         ) : (
           <Zap size={10} />
         )}
-        <span className="hidden sm:inline">{edge.label}</span>
-        <span className="sm:hidden">{edge.short}</span>
+        {!dense && <span className="hidden sm:inline">{edge.label}</span>}
+        {!dense && <span className="sm:hidden">{edge.short}</span>}
       </span>
     </li>
   );
@@ -134,6 +150,14 @@ export default function FundRoute({
   // `progress.step` counts SIGNATURES. Each edge belongs to one; without `tx`, edge i is signature i.
   const txOf = (i: number) => route.edges[i].tx ?? i;
   const steps = route.edges.reduce((n, _, i) => Math.max(n, txOf(i) + 1), 0);
+  // Wallet confirmations: per signature group, the most any of its hops needs (a CCTP hop is
+  // approve + send on one chain and the receive on the other).
+  const signatures = Array.from({ length: steps }, (_, t) =>
+    route.edges.reduce((n, e, i) => (txOf(i) === t ? Math.max(n, e.signatures ?? 1) : n), 0),
+  ).reduce((a, b) => a + b, 0);
+  const crossChain = route.edges.some((e) => e.kind === 'cctp');
+  // Four or more stops do not fit the narrow cards (Markets) at full size.
+  const dense = route.nodes.length >= 4;
   const edgeStatus = (i: number) => {
     const t = txOf(i);
     return progress.state === 'done'
@@ -184,20 +208,22 @@ export default function FundRoute({
             // Never wraps: in a narrow card (the Blend trade panel) the badge otherwise breaks into
             // two lines; the heading beside it is the part that gives way.
             'eyebrow shrink-0 rounded-full px-1.5 py-0.5 whitespace-nowrap',
-            steps === 1 ? 'bg-brand/10 text-brand-text' : 'text-subtle',
+            steps === 1 && !crossChain ? 'bg-brand/10 text-brand-text' : 'text-subtle',
           )}
         >
-          {steps === 1
-            ? route.edges.length === 1
-              ? 'Direct · 1 signature'
-              : '1 signature'
-            : `${steps} signatures`}
+          {crossChain
+            ? `${signatures} signatures · 2 chains`
+            : steps === 1
+              ? route.edges.length === 1
+                ? 'Direct · 1 signature'
+                : '1 signature'
+              : `${steps} signatures`}
         </span>
       </div>
       <ol className="flex items-start justify-center" aria-label="Route of your funds">
         {route.nodes.map((node, i) => (
           <Fragment key={`${node.kind}-${i}`}>
-            <li className="flex w-[60px] shrink-0 flex-col items-center gap-1.5 text-center">
+            <li className={cn('flex shrink-0 flex-col items-center gap-1.5 text-center', dense ? 'w-[40px]' : 'w-[60px]')}>
               <span
                 className={cn(
                   'relative grid size-9 place-items-center rounded-full border transition-[opacity,box-shadow] duration-300',
@@ -206,21 +232,27 @@ export default function FundRoute({
                   target(i) && 'animate-pulse ring-2 ring-brand/25',
                 )}
               >
-                <Glyph kind={node.kind} />
+                <Glyph kind={node.kind} chain={node.chain} />
                 {reached(i) && (
                   <span className="absolute -right-0.5 -bottom-0.5 grid size-3.5 place-items-center rounded-full bg-brand text-white ring-2 ring-sunken">
                     <Check size={9} strokeWidth={3} />
                   </span>
                 )}
               </span>
-              <span className="text-[11.5px] leading-none font-medium">{node.label}</span>
+              <span className={cn('leading-tight font-medium', dense ? 'text-[10px]' : 'text-[11.5px]')}>{node.label}</span>
             </li>
             {i < route.edges.length && (
-              <Connector edge={route.edges[i]} status={edgeStatus(i)} preview={preview && !busy} />
+              <Connector edge={route.edges[i]} status={edgeStatus(i)} preview={preview && !busy} dense={dense} />
             )}
           </Fragment>
         ))}
       </ol>
+      {/* Compact strips show icon-only pills, so name the venues in order underneath. */}
+      {dense && !status && (
+        <p className="mt-2.5 text-center text-[10.5px] leading-snug text-muted-foreground" data-testid="fund-route-venues">
+          {route.edges.map((e) => e.label).join(' → ')}
+        </p>
+      )}
       {/* Only while something is happening; at rest the icons and pills say it all. The
           element stays mounted so screen readers announce the steps as they arrive. */}
       <p

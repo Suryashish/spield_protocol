@@ -3,7 +3,9 @@ import { PublicKey } from '@solana/web3.js';
 
 import { useBridgeWallets } from '@/context/ReownContext';
 import {
+  BurnPendingError,
   FAST_FINALITY_THRESHOLD,
+  TxPendingError,
   STANDARD_FINALITY_THRESHOLD,
   addFeeBuffer,
   buildApprovalCalldata,
@@ -258,19 +260,28 @@ export const useCctpSource = (chainId: number | null) => {
   }, [source, address, provider, reown, config, finalityThreshold]);
 
   /**
-   * Approve (EVM, only if the allowance is short) and burn. Returns the burn transaction hash.
-   * `onStatus` narrates each wallet prompt. Throws BEFORE the burn on any failed check.
+   * Approve (EVM, only if the allowance is short) and burn. Returns the burn transaction hash once
+   * the source chain confirms it. `onStatus` narrates each wallet prompt. Throws BEFORE the burn on
+   * any failed check.
+   *
+   * `onSubmitted(hash)` fires as soon as the burn's hash is known (EVM: returned by
+   * `eth_sendTransaction`; Solana: the signature from send), BEFORE the confirmation wait: create
+   * the journey / history entry there, so a slow, sped-up or multisig burn is never untracked.
+   * If the confirmation is not seen in time this throws {@link BurnPendingError} (with `hash`):
+   * the burn was sent and may still confirm. A revert throws a plain Error.
    */
   const burn = useCallback(async ({
     amountUnits,
     recipient,
     maxFee,
     onStatus,
+    onSubmitted,
   }: {
     amountUnits: bigint;
     recipient: string;
     maxFee: bigint;
     onStatus?: (status: 'approving' | 'burning', message: string) => void;
+    onSubmitted?: (hash: string) => void;
   }): Promise<string> => {
     if (!source || !address) throw new Error('Connect your source wallet first.');
     if (!isSolanaSource(source)) {
@@ -296,11 +307,17 @@ export const useCctpSource = (chainId: number | null) => {
       const { burnCost, nativeBalance } = await estimateSolanaBurnFee({
         config, source, owner: new PublicKey(address), amount: amountUnits, recipient, maxFee, finalityThreshold,
       });
-      if (nativeBalance < burnCost) throw new Error('Your Solana wallet needs more SOL for the network fee.');
+      if (nativeBalance < burnCost) {
+        throw new Error(
+          `Your Solana wallet needs at least ${formatTokenUnits(burnCost, 9, 6)} SOL: the network fee plus the rent for Circle's message account. Nothing was sent.`,
+        );
+      }
       onStatus?.('burning', `Confirm sending ${formatTokenUnits(amountUnits, 6, 6)} USDC from Solana.`);
+      // sendSolanaBurn already throws BurnPendingError when the confirmation is not seen.
       return sendSolanaBurn({
         provider: reown.solanaProvider as SolanaWalletProvider,
         config, source, ownerAddress: address, amount: amountUnits, recipient, maxFee, finalityThreshold,
+        onSubmitted,
       });
     }
 
@@ -320,12 +337,19 @@ export const useCctpSource = (chainId: number | null) => {
       // An estimate that could not be made is not a reason to block: the wallet shows its own.
     }
     onStatus?.('burning', `Confirm sending ${formatTokenUnits(amountUnits, 6, 6)} USDC from ${source.name}.`);
-    return sendEvmTransaction(provider, address, config.messenger, data);
-  }, [source, address, provider, reown, config, finalityThreshold, verifyRecipient]);
+    try {
+      return await sendEvmTransaction(provider, address, config.messenger, data, { onSubmitted });
+    } catch (error) {
+      if (error instanceof TxPendingError) throw new BurnPendingError(error.hash, source.name);
+      throw error;
+    }
+  },[source, address, provider, reown, config, finalityThreshold, verifyRecipient]);
 
   return {
     environment,
     config,
+    /** Why cross-chain is off on this network (a rejected override), or null. `sources` is then empty. */
+    disabled: config.disabled,
     sources,
     source,
     isSolana,

@@ -3,55 +3,53 @@ import { useState } from 'react';
 /**
  * Network icons for the bridge, keyed by the local CCTP source symbol.
  *
- * We map each supported chain to a CDN
- * SVG (Spot/Cryptocurrency-icons style) plus a branded fallback (colored disc with
- * the chain's initials) for when the image is missing or fails to load. This keeps
- * the bridge visually consistent without bundling image assets.
+ * Every logo is a small SVG shipped with the app (`public/chain-icons/`), so no icon depends on a
+ * third-party CDN (the old jsDelivr set 404'd for Arbitrum and OP and had no Base). Symbols without
+ * a logo, or an image that fails to load, fall back to a colored disc with the chain's initials.
  */
 
 type IconMeta = {
-  /** Remote SVG url (best-effort). */
+  /** Local SVG under `public/chain-icons/`. */
   src?: string;
   /** Short label drawn on the fallback disc. */
   short: string;
-  /** Fallback disc background (brand-ish). */
+  /** Fallback disc background (brand color). */
   color: string;
 };
 
-// jsDelivr-hosted SVG logos (spothq/cryptocurrency-icons) by ticker.
-const cdn = (ticker: string) =>
-  `https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/${ticker}.svg`;
+const local = (file: string) => `/chain-icons/${file}.svg`;
 
 const ICONS: Record<string, IconMeta> = {
-  ETH: { src: cdn('eth'), short: 'ETH', color: '#627EEA' },
-  BSC: { src: cdn('bnb'), short: 'BNB', color: '#F3BA2F' },
-  POL: { src: cdn('matic'), short: 'POL', color: '#8247E5' },
-  ARB: { src: cdn('arb'), short: 'ARB', color: '#28A0F0' },
-  AVAX: { src: cdn('avax'), short: 'AVA', color: '#E84142' },
-  AVA: { src: cdn('avax'), short: 'AVA', color: '#E84142' },
-  CEL: { src: cdn('celo'), short: 'CEL', color: '#FCFF52' },
-  OPT: { src: cdn('op'), short: 'OP', color: '#FF0420' },
-  OP: { src: cdn('op'), short: 'OP', color: '#FF0420' },
-  BASE: { short: 'BAS', color: '#0052FF' },
-  BAS: { short: 'BAS', color: '#0052FF' },
-  SOL: { src: cdn('sol'), short: 'SOL', color: '#9945FF' },
-  TRX: { src: cdn('trx'), short: 'TRX', color: '#EF0027' },
+  ETH: { src: local('eth'), short: 'ETH', color: '#627EEA' },
+  BASE: { src: local('base'), short: 'BAS', color: '#0052FF' },
+  BAS: { src: local('base'), short: 'BAS', color: '#0052FF' },
+  ARB: { src: local('arb'), short: 'ARB', color: '#213147' },
+  OP: { src: local('op'), short: 'OP', color: '#FF0420' },
+  OPT: { src: local('op'), short: 'OP', color: '#FF0420' },
+  POL: { src: local('pol'), short: 'POL', color: '#8247E5' },
+  AVAX: { src: local('avax'), short: 'AVA', color: '#E84142' },
+  AVA: { src: local('avax'), short: 'AVA', color: '#E84142' },
+  SOL: { src: local('sol'), short: 'SOL', color: '#9945FF' },
+  UNI: { src: local('uni'), short: 'UNI', color: '#F50DB4' },
+  LINEA: { src: local('linea'), short: 'LIN', color: '#121212' },
+  LIN: { src: local('linea'), short: 'LIN', color: '#121212' },
+  ARC: { src: local('arc'), short: 'ARC', color: '#17212B' },
+  SRB: { src: local('xlm'), short: 'XLM', color: '#08B5E5' },
+  STLR: { src: local('xlm'), short: 'XLM', color: '#08B5E5' },
+  // Not CCTP sources here: initials only.
+  BSC: { short: 'BNB', color: '#F3BA2F' },
+  CEL: { short: 'CEL', color: '#FCFF52' },
+  TRX: { short: 'TRX', color: '#EF0027' },
   SUI: { short: 'SUI', color: '#4DA2FF' },
-  SRB: { src: cdn('xlm'), short: 'XLM', color: '#08B5E5' },
-  STLR: { src: cdn('xlm'), short: 'XLM', color: '#08B5E5' },
   SNC: { short: 'SNC', color: '#FE6601' },
-  UNI: { src: cdn('uni'), short: 'UNI', color: '#FF007A' },
-  LINEA: { short: 'LIN', color: '#121212' },
-  ARC: { short: 'ARC', color: '#17212B' },
-  LIN: { short: 'LIN', color: '#121212' },
-  ALG: { src: cdn('algo'), short: 'ALG', color: '#000000' },
-  STX: { src: cdn('stx'), short: 'STX', color: '#5546FF' },
+  ALG: { short: 'ALG', color: '#000000' },
+  STX: { short: 'STX', color: '#5546FF' },
 };
 
 const meta = (chainSymbol: string): IconMeta =>
   ICONS[chainSymbol] ?? { short: chainSymbol.slice(0, 3), color: '#6B7280' };
 
-/** Round network icon: remote logo with a colored-initials fallback. */
+/** Round network icon: local logo with a colored-initials fallback. */
 export const NetworkIcon = ({
   chainSymbol,
   size = 20,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Loader2, Wallet, Package } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -6,15 +6,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { PayFromPicker, type PayFrom } from './VaultCrossChain';
 import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
 import { CrossChainWrap, UnwrapToChain } from './SrCrossChain';
 import { JourneyList } from './BridgeJourney';
 import { useWallet } from '@/context/WalletContext';
+import { useSeries } from '@/context/SeriesContext';
 import { useTxAction } from '@/lib/useTxAction';
 import { fromBaseUnits, toBaseUnits, formatAmount } from '@/lib/soroban';
 import { wrapCard } from '@/lib/shareCard';
-import { SR_DEPLOYED } from '@/lib/config';
+import { NETWORK_KEY, SR_DEPLOYED } from '@/lib/config';
+import { crossOut, srWrapRoute } from '@/lib/crosschain-route';
+import { withdrawChains, withdrawConversionFor } from '@/lib/withdrawJourney';
 import {
   getExchangeRate,
   getPortfolio,
@@ -52,6 +56,7 @@ const fmtTok = (n: number) => n.toLocaleString(undefined, { maximumFractionDigit
 const SrWrapPanel = () => {
   const { address, isConnected, openWalletPicker, connecting, onCorrectNetwork } = useWallet();
   const { run, busy } = useTxAction();
+  const { activeSeries } = useSeries();
 
   const [mode, setMode] = useState<'wrap' | 'unwrap'>('wrap');
   const [amount, setAmount] = useState('');
@@ -67,13 +72,55 @@ const SrWrapPanel = () => {
    * that reverts with no explanation and no hint at the amount that would have worked.
    */
   const [maxRedeemable, setMaxRedeemable] = useState<bigint | null>(null);
+  /** The "how your funds move" strip: the wrap/unwrap in flight, or how the last one ended. */
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  const resetProgress = () => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
+  };
+  // A new amount, direction or destination is a new route: the last one's outcome no longer applies.
+  const onAmount = (next: string) => {
+    setAmount(next);
+    if (progress.state === 'done' || progress.state === 'failed') resetProgress();
+  };
+
+  // The route: USDC supplied to Blend for SR, SR withdrawn to USDC, or (unwrap to another chain)
+  // on through Circle CCTP, after a Stellar DEX conversion where SR pays Blend's test USDC.
+  const dest = mode === 'unwrap' && typeof receiveOn === 'number'
+    ? withdrawChains().find((c) => c.chainId === receiveOn)
+    : undefined;
+  const destShort = dest?.short ?? null;
+  const destName = dest?.name ?? null;
+  const convertOut = Boolean(withdrawConversionFor(NETWORK_KEY, activeSeries.contracts?.usdc ?? ''));
+  const route = useMemo(
+    () =>
+      mode === 'wrap'
+        ? srWrapRoute('enter')
+        : destShort && destName
+          ? crossOut(srWrapRoute('exit'), { short: destShort, name: destName }, convertOut)
+          : srWrapRoute('exit'),
+    [mode, destShort, destName, convertOut],
+  );
+  const crossUnwrap = mode === 'unwrap' && receiveOn !== 'stellar';
 
   const refresh = useCallback(async () => {
-    if (!SR_DEPLOYED) return;
-    const [r, cap] = await Promise.all([getExchangeRate(), getMaxRedeemable()]);
-    setRate(r);
-    setMaxRedeemable(cap);
-    if (address) setPortfolio(await getPortfolio(address));
+    try {
+      if (!SR_DEPLOYED) return;
+      const [r, cap] = await Promise.all([getExchangeRate(), getMaxRedeemable()]);
+      setRate(r);
+      setMaxRedeemable(cap);
+      if (address) setPortfolio(await getPortfolio(address));
+    } catch {
+      // A failed network read keeps the last values on screen instead of an unhandled rejection
+      // (the dashboard's network banner reports the outage); the next poll retries.
+    }
   }, [address]);
 
   useEffect(() => {
@@ -101,7 +148,9 @@ const SrWrapPanel = () => {
 
   const onSubmit = async () => {
     if (!address || !amountValid) return;
-    await run(
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'running', step: 0 });
+    const ok = await run(
       mode === 'wrap'
         ? 'Wrapping USDC into SR'
         : crunched
@@ -118,6 +167,12 @@ const SrWrapPanel = () => {
       // as the first step of a deposit or a trade go through other panels and offer nothing.)
       mode === 'wrap' ? wrapCard({ usdc: units }) : undefined,
     );
+    if (ok) {
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
+    } else {
+      setProgress({ state: 'failed', step: 0 });
+    }
     setAmount('');
     void refresh();
   };
@@ -167,6 +222,7 @@ const SrWrapPanel = () => {
               onClick={() => {
                 setMode(m);
                 setAmount('');
+                resetProgress();
               }}
               className={cn(
                 'rounded-md px-2 py-1.5 text-xs font-medium transition',
@@ -183,18 +239,18 @@ const SrWrapPanel = () => {
         {mode === 'wrap' && payFrom !== 'stellar' ? (
           <CrossChainWrap
             chainId={payFrom}
-            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />}
+            picker={<PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); resetProgress(); }} disabled={busy} />}
           />
         ) : (<>
         <AmountField
           label={`You pay (${mode === 'wrap' ? 'USDC' : 'SR'})`}
           value={amount}
-          onChange={setAmount}
+          onChange={onAmount}
           balance={String(inBalanceHuman)}
-          onMax={() => setAmount(String(inBalanceHuman))}
+          onMax={() => onAmount(String(inBalanceHuman))}
           token={mode === 'wrap' ? undefined : 'SR'}
           tokenControl={mode === 'wrap'
-            ? <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />
+            ? <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); resetProgress(); }} disabled={busy} />
             : undefined}
         />
 
@@ -211,7 +267,7 @@ const SrWrapPanel = () => {
               {amountValid ? fmtTok(fromBaseUnits(preview)) : '—'}
               {/* Unwrap: the USDC can land on Stellar or on the user's wallet on another chain. */}
               {mode === 'unwrap' && (
-                <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />
+                <ReceiveOnPicker value={receiveOn} onChange={(next) => { setReceiveOn(next); resetProgress(); }} disabled={busy} />
               )}
             </span>
           </div>
@@ -223,6 +279,14 @@ const SrWrapPanel = () => {
             </p>
           )}
         </div>
+
+        {/* How the funds move, and in how many signatures. Tracks a wrap or unwrap on Stellar; to
+            another chain it is a preview, and the withdrawal card below tracks each step. */}
+        <FundRoute
+          route={route}
+          progress={crossUnwrap ? { state: 'idle' } : progress}
+          preview={amountValid && !overBalance}
+        />
 
         {overBalance && (
           <p className="text-xs text-destructive">

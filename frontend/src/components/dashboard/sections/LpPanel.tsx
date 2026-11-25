@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, type CSSProperties } from 'react';
+import { useMemo, useRef, useState, useEffect, type CSSProperties } from 'react';
 import { Loader2, Wallet, AlertTriangle, Droplets, Plus, Minus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -6,9 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import AmountField from './AmountField';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { PayFromPicker, type PayFrom } from './VaultCrossChain';
 import { ReceiveOnPicker, WithdrawList, type ReceiveOn } from './VaultWithdraw';
-import { CrossChainAddLiquidity, RemoveToChain } from './LpCrossChain';
+import { CrossChainAddLiquidity, RemoveToChain, RemoveToChainRoute } from './LpCrossChain';
 import { JourneyList } from './BridgeJourney';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
@@ -19,8 +20,21 @@ import { setupSrPtTrustline } from '@/lib/horizon';
 import { fromBaseUnits, toBaseUnits, formatAmount, formatUsd } from '@/lib/soroban';
 import { addLiquidityCard } from '@/lib/shareCard';
 import { NETWORK, MARKET_DEPLOYED } from '@/lib/config';
+import { blendLpRoute } from '@/lib/crosschain-route';
+import type { FundRoute as Route } from '@/lib/ustry-route';
 
 type Mode = 'add' | 'remove';
+
+/** Add on Stellar: USDC wrapped into SR, then added with the wallet's PT (two signatures). */
+const ADD_ROUTE: Route = blendLpRoute('enter');
+/** Remove on Stellar: one call, and the position comes back to the wallet as PT + SR (no USDC). */
+const REMOVE_ROUTE: Route = {
+  nodes: [
+    { kind: 'lp', label: 'LP' },
+    { kind: 'sr', label: 'PT + SR' },
+  ],
+  edges: [{ kind: 'market', label: 'Remove', short: 'Remove', doing: 'Removing your liquidity as PT + SR' }],
+};
 
 /**
  * Liquidity panel — add or remove PT/USDC liquidity to earn the swap fee.
@@ -47,6 +61,29 @@ const LpPanel = () => {
   const [receiveOn, setReceiveOn] = useState<ReceiveOn>('stellar');
   const crossAdd = mode === 'add' && payFrom !== 'stellar';
   const crossRemove = mode === 'remove' && receiveOn !== 'stellar';
+  /** The "how your funds move" strip: which signature is in flight, or how the last one ended. */
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  // A new route (mode, source or destination): the last run's finished or failed strip no longer
+  // describes it.
+  const resetProgress = () => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
+  };
+  const endProgress = (ok: boolean, step: number) => {
+    if (ok) {
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
+    } else {
+      setProgress({ state: 'failed', step });
+    }
+  };
 
   useEffect(() => {
     if (matured) setMode('remove');
@@ -75,6 +112,13 @@ const LpPanel = () => {
   // Exact units for the cross-chain removal (no float round trip): all of it at 100%.
   const removeUnits = lpPosition && hasShares ? (lpPosition.shares * BigInt(removePct)) / 100n : 0n;
   const ptUnits = ptValid ? toBaseUnits(ptAmount) : 0n;
+  // What a removal pays: PT + SR on Stellar (the SR leg valued in USDC). To another chain, all of
+  // it goes as USDC the way the route will make it: the SR unwrapped, plus the PT side redeemed at
+  // face after maturity or sold at about the pool price before it.
+  const removePt = lpPosition ? (lpPosition.ptClaim * BigInt(removePct)) / 100n : 0n;
+  const removeSrUsdc = lpPosition ? (lpPosition.usdcClaim * BigInt(removePct)) / 100n : 0n;
+  const removePtUsdc = matured ? removePt : m && m.ptPrice > 0n ? (removePt * m.ptPrice) / 1_000_000_000_000n : null;
+  const removeSendEstimate = removePtUsdc !== null ? removePtUsdc + removeSrUsdc : null;
 
   const cta = useMemo(() => {
     if (!MARKET_DEPLOYED) return 'Market not deployed';
@@ -115,12 +159,26 @@ const LpPanel = () => {
       });
       return;
     }
+    if (doneTimer.current) clearTimeout(doneTimer.current);
     if (mode === 'add') {
       const steps = await buildAddLiquiditySteps(address, ptAmount, String(usdcNeeded));
       if (!steps) return;
+      // The strip follows the signatures: wrap is signature 0 and the add 1. When the wallet
+      // already holds enough SR the wrap is skipped, so the one step left is the add.
+      const offset = 2 - steps.length;
+      let current = offset;
+      setProgress({ state: 'running', step: current });
+      const tracked = steps.map((st, i) => ({
+        ...st,
+        fn: () => {
+          current = i + offset;
+          setProgress({ state: 'running', step: current });
+          return st.fn();
+        },
+      }));
       const ok = await runSteps(
         'Add liquidity',
-        steps,
+        tracked,
         // Adding liquidity is an investment and gets a card. Removing it is an exit and does not.
         addLiquidityCard({
           pt: toBaseUnits(ptAmount),
@@ -128,16 +186,31 @@ const LpPanel = () => {
           maturity,
         }),
       );
+      endProgress(ok, current);
       if (ok) setPtAmount('');
     } else {
+      setProgress({ state: 'running', step: 0 });
       const ok = await run('Remove liquidity', () =>
         removeLiquidity(address, String(removeShares)),
       );
+      endProgress(ok, 0);
       if (ok) setRemovePct(100);
     }
   };
 
   const setMaxPt = () => setPtAmount(ptBalHuman > 0 ? String(ptBalHuman) : '');
+  const onPayFrom = (next: PayFrom) => {
+    setPayFrom(next);
+    resetProgress();
+  };
+  const onReceiveOn = (next: ReceiveOn) => {
+    setReceiveOn(next);
+    resetProgress();
+  };
+  // A removal to another chain draws its strip inside `RemoveToChain`, under its PT-side choice.
+  // Until that control is shown (no wallet, wrong network, PT not enabled), the panel draws it
+  // with the default choice (sell the PT side and send it too).
+  const removeToChainShown = crossRemove && isConnected && onCorrectNetwork && !needsTrustlines;
 
   return (
     <Card className="h-full rounded-xl">
@@ -170,7 +243,10 @@ const LpPanel = () => {
         <div className="grid grid-cols-2 gap-1 well rounded-lg p-1">
           <button
             type="button"
-            onClick={() => setMode('add')}
+            onClick={() => {
+              setMode('add');
+              resetProgress();
+            }}
             className={cn(
               'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-all',
               mode === 'add'
@@ -182,7 +258,10 @@ const LpPanel = () => {
           </button>
           <button
             type="button"
-            onClick={() => setMode('remove')}
+            onClick={() => {
+              setMode('remove');
+              resetProgress();
+            }}
             className={cn(
               'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-all',
               mode === 'remove'
@@ -214,7 +293,7 @@ const LpPanel = () => {
                 chainId={payFrom as number}
                 ptUnits={matured || overPt ? 0n : ptUnits}
                 ptHeld={balances.pt}
-                picker={<PayFromPicker value={payFrom} onChange={setPayFrom} disabled={busy} />}
+                picker={<PayFromPicker value={payFrom} onChange={onPayFrom} disabled={busy} />}
               />
             ) : (
               <AmountField
@@ -224,9 +303,20 @@ const LpPanel = () => {
                 hint={`Pool ratio ${ratio.toFixed(4)} USDC / PT`}
                 invalid={overUsdc}
                 tokenControl={MARKET_DEPLOYED && !matured
-                  ? <PayFromPicker value={payFrom} onChange={setPayFrom} disabled={busy} />
+                  ? <PayFromPicker value={payFrom} onChange={onPayFrom} disabled={busy} />
                   : undefined}
                 token={MARKET_DEPLOYED && !matured ? undefined : 'USDC'}
+              />
+            )}
+
+            {/* How the funds move, and how many signatures that takes. Animates while previewing,
+                tracks the add as it runs. Not once the pool has closed. From another chain, the
+                cross-chain form above draws its own. */}
+            {!crossAdd && MARKET_DEPLOYED && !matured && (
+              <FundRoute
+                route={ADD_ROUTE}
+                progress={progress}
+                preview={ptValid && !overPt && !overUsdc}
               />
             )}
           </>
@@ -277,16 +367,39 @@ const LpPanel = () => {
             {hasShares && (
               <div className="space-y-1.5 well rounded-lg p-3">
                 <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className="text-muted-foreground">You receive (est.)</span>
+                  <span className="flex items-center gap-1 text-muted-foreground">
+                    {crossRemove ? 'USDC sent (est.)' : 'You receive (est.)'}
+                    {crossRemove && (
+                      <InfoTooltip
+                        size={11}
+                        content={matured
+                          ? 'The SR side unwrapped to USDC plus the PT side redeemed at face, before Circle’s fee. The review shows the exact amount.'
+                          : 'The SR side unwrapped to USDC plus the PT side sold on the pool at about the current price, before Circle’s fee. Keeping the PT instead sends only the SR side. The review shows the exact amount.'}
+                      />
+                    )}
+                  </span>
                   <span className="flex items-center gap-2 text-foreground">
-                    {formatAmount(BigInt(Math.round((Number(lpPosition!.ptClaim) * removePct) / 100)))} PT +{' '}
-                    {formatUsd(BigInt(Math.round((Number(lpPosition!.usdcClaim) * removePct) / 100)))}
+                    {crossRemove
+                      ? removeSendEstimate !== null ? `≈ ${formatAmount(removeSendEstimate)} USDC` : '—'
+                      : <>
+                          {formatAmount(removePt)} PT + SR (≈ {formatUsd(removeSrUsdc)})
+                        </>}
                     {/* Remove: keep it on Stellar, or receive it as USDC on another chain. */}
-                    <ReceiveOnPicker value={receiveOn} onChange={setReceiveOn} disabled={busy} />
+                    <ReceiveOnPicker value={receiveOn} onChange={onReceiveOn} disabled={busy} />
                   </span>
                 </div>
               </div>
             )}
+
+            {/* How the funds move. On Stellar the position comes back as PT + SR in one signature;
+                to another chain, see `removeToChainShown`. */}
+            {MARKET_DEPLOYED && (crossRemove ? (
+              !removeToChainShown && typeof receiveOn === 'number' && (
+                <RemoveToChainRoute chainId={receiveOn} sellPt matured={matured} preview={hasShares && removePct > 0} />
+              )
+            ) : (
+              <FundRoute route={REMOVE_ROUTE} progress={progress} preview={hasShares && removePct > 0} />
+            ))}
           </>
         )}
 
@@ -297,7 +410,7 @@ const LpPanel = () => {
           </div>
         )}
 
-        {crossAdd ? null : crossRemove && isConnected && onCorrectNetwork && !needsTrustlines ? (
+        {crossAdd ? null : removeToChainShown ? (
           <RemoveToChain
             chainId={receiveOn as number}
             shares={removeUnits}

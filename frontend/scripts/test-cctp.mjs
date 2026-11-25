@@ -18,7 +18,11 @@ const expectedSources = {
     ['OP Mainnet', 10, 2, '0x0b2c639c533813f4aa9d7837caf62653d097ff85', true],
     ['Polygon', 137, 7, '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', false],
     ['Avalanche', 43114, 1, '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E', false],
-    ['Solana', 5_000_000, 5, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', true],
+    // Solana is offered on mainnet only when a browser-usable Solana RPC is configured
+    // (`VITE_CCTP_MAINNET_SOLANA_RPC`): the public mainnet-beta endpoint refuses browser origins.
+    ...(process.env.VITE_CCTP_MAINNET_SOLANA_RPC
+      ? [['Solana', 5_000_000, 5, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', true]]
+      : []),
   ],
   testnet: [
     ['Ethereum Sepolia', 11155111, 0, '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', true],

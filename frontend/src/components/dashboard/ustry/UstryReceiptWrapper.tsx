@@ -31,13 +31,21 @@ import {
   units,
 } from '@/lib/ustry';
 import { fundRoute, swapRoute, type FundAsset } from '@/lib/ustry-route';
+import { crossOut as withCrossOut } from '@/lib/crosschain-route';
+import { ustryJourneyContracts } from '@/lib/ustryJourney';
+import { withdrawChains } from '@/lib/withdrawJourney';
 import AmountField from '../sections/AmountField';
+import { JourneyList } from '../sections/BridgeJourney';
+import { WithdrawList } from '../sections/VaultWithdraw';
 import AssetPicker, { type PickerOption } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
 import IssuerSelect from './IssuerSelect';
+import { UstryChainPicker, UstryCrossChainIn, UstryCrossChainOut, type UstryChainChoice } from './UstryCrossChain';
 import type { UstryDashboardModel } from './useUstryDashboard';
 
 type Mode = 'wrap' | 'unwrap';
+/** A cross-chain strip only previews the route; the journey card tracks its progress. */
+const IDLE: RouteProgress = { state: 'idle' };
 type Product = 'receipt' | 'ptyt';
 const amountOf = (value: string) => {
   try {
@@ -92,6 +100,9 @@ export default function UstryReceiptWrapper({
   const [wrapTo, setWrapTo] = useState<'sustry' | 'ustry'>('sustry');
   const [unwrapFrom, setUnwrapFrom] = useState<'sustry' | 'ustry'>('sustry');
   const [issuer, setIssuer] = useState(CONVERSION.usdc[0].issuer);
+  // USDC on another chain (Circle CCTP): pay from it on entry, receive on it on exit.
+  const [payFrom, setPayFrom] = useState<'stellar' | number>('stellar');
+  const [receiveOn, setReceiveOn] = useState<'stellar' | number>('stellar');
   const [amount, setAmount] = useState('');
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
   const [ustryBalance, setUstryBalance] = useState<bigint | null>(null);
@@ -121,12 +132,40 @@ export default function UstryReceiptWrapper({
   const wrapTarget = viaUsdc ? wrapTo : 'sustry';
   const unwrapSource = viaUsdc ? unwrapFrom : 'sustry';
   const swapOnly = product === 'receipt' && (entering ? wrapTarget === 'ustry' : unwrapSource === 'ustry');
+  // Cross-chain is offered only for a series the journeys support (v2, this network, Circle's USDC
+  // as the conversion USDC); anything else (Series 1, a network without a USTRY series) leaves the
+  // plain Stellar choices. Entry also closes at maturity; an exit never needs a plain USTRY sale.
+  const series = m.activeSeries;
+  const crossChain = useMemo(() => {
+    try {
+      ustryJourneyContracts(series);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [series]);
+  const crossInOffered = crossChain && !m.matured;
+  const crossIn = entering && crossInOffered && payFrom !== 'stellar';
+  const crossOut = !entering && crossChain && receiveOn !== 'stellar' && viaUsdc && unwrapSource === 'sustry';
   const route = useMemo(
     () =>
       swapOnly
         ? swapRoute(entering ? 'buy' : 'sell')
         : fundRoute(product, entering ? 'enter' : 'exit', asset, m.matured),
     [swapOnly, product, entering, asset, m.matured],
+  );
+  // Receiving on another chain: the same exit into USDC, then Circle carries it to that chain. The
+  // strip previews it; the journey card below tracks it once started.
+  const outChain = crossOut ? withdrawChains().find((s) => s.chainId === receiveOn) : undefined;
+  const outShort = outChain?.short;
+  const outName = outChain?.name;
+  const matured = m.matured;
+  const outRoute = useMemo(
+    () =>
+      outShort !== undefined && outName !== undefined
+        ? withCrossOut(fundRoute(product, 'exit', 'usdc', matured), { short: outShort, name: outName }, false)
+        : null,
+    [outShort, outName, product, matured],
   );
   const entered = amountOf(amount);
   const factor = m.data?.state.factor ?? 0n;
@@ -321,11 +360,35 @@ export default function UstryReceiptWrapper({
   }
   function pickUnwrapFrom(next: 'sustry' | 'ustry') {
     setUnwrapFrom(next);
+    // A plain USTRY sale stays on Stellar: it is not a cross-chain exit.
+    if (next === 'ustry') setReceiveOn('stellar');
     reset(next === 'ustry' ? { asset: 'usdc', amount: '' } : { amount: '' });
   }
   function pickReceive(next: FundAsset) {
     if (next === 'ustry' && unwrapFrom === 'ustry') setUnwrapFrom('sustry');
     reset({ asset: next });
+  }
+  // The pay / receive chips with USDC on other chains: a chain id picks the cross-chain flow.
+  function pickPayChoice(next: UstryChainChoice) {
+    if (typeof next === 'number') {
+      setPayFrom(next);
+      reset({ amount: '' });
+    } else {
+      setPayFrom('stellar');
+      pickPay(next);
+    }
+  }
+  function pickReceiveChoice(next: UstryChainChoice) {
+    if (typeof next === 'number') {
+      setReceiveOn(next);
+      // The cross-chain exit unwraps sUSTRY; a USTRY amount typed for a sale is not one.
+      const fromUstry = product === 'receipt' && unwrapFrom === 'ustry';
+      if (fromUstry) setUnwrapFrom('sustry');
+      reset(fromUstry ? { asset: 'usdc', amount: '' } : { asset: 'usdc' });
+    } else {
+      setReceiveOn('stellar');
+      pickReceive(next);
+    }
   }
 
   async function ensureTrustlines(assets: Asset[]) {
@@ -621,7 +684,7 @@ export default function UstryReceiptWrapper({
   // A failed USDC leg has a one-click way out when the direct route would work instead.
   // (Not for a plain swap: its direct alternative would be USTRY → USTRY.)
   const offerDirect =
-    viaUsdc && !swapOnly && !busy && !!error && (!entering || (ustryBalance ?? 0n) > 0n);
+    viaUsdc && !swapOnly && !crossOut && !busy && !!error && (!entering || (ustryBalance ?? 0n) > 0n);
   const receiveValue = entering
     ? product === 'ptyt'
       ? estimatedFace > 0n
@@ -751,6 +814,7 @@ export default function UstryReceiptWrapper({
                 if (!viaUsdc) {
                   setWrapTo('sustry');
                   setUnwrapFrom('sustry');
+                  setReceiveOn('stellar');
                 }
                 reset({ mode: next, amount: '' });
               }}
@@ -785,7 +849,7 @@ export default function UstryReceiptWrapper({
           ))}
         </div>
         {/* Only a choice when the network offers more than one USDC; today both offer one. */}
-        {viaUsdc && CONVERSION.usdc.length > 1 && (
+        {viaUsdc && !crossIn && !crossOut && CONVERSION.usdc.length > 1 && (
           <IssuerSelect
             label="USDC issuer"
             value={issuer}
@@ -799,17 +863,42 @@ export default function UstryReceiptWrapper({
             ))}
           </IssuerSelect>
         )}
+        {crossIn ? (
+          <UstryCrossChainIn
+            chainId={payFrom as number}
+            product={product}
+            compact={compact}
+            picker={
+              <UstryChainPicker
+                label="Pay with"
+                direction="in"
+                crossChain={crossInOffered}
+                value={payFrom as number}
+                disabled={busy}
+                balances={{ usdc: usdcBalance, ustry: ustryBalance }}
+                onChange={pickPayChoice}
+              />
+            }
+            onSettled={() => {
+              void m.refresh();
+              void refreshBalance();
+            }}
+          />
+        ) : (
+          <>
         <AmountField
           label="You pay"
           token={entering ? assetLabel : positionLabel}
           tokenControl={
             entering ? (
-              <AssetPicker
+              <UstryChainPicker
                 label="Pay with"
+                direction="in"
+                crossChain={crossInOffered}
                 value={asset}
                 disabled={busy}
                 balances={{ usdc: usdcBalance, ustry: ustryBalance }}
-                onChange={pickPay}
+                onChange={pickPayChoice}
               />
             ) : product === 'receipt' ? (
               <AssetPicker<'sustry' | 'ustry'>
@@ -874,7 +963,14 @@ export default function UstryReceiptWrapper({
                   onChange={pickWrapTo}
                 />
               ) : (
-                <AssetPicker label="Receive in" value={asset} disabled={busy} onChange={pickReceive} />
+                <UstryChainPicker
+                  label="Receive in"
+                  direction="out"
+                  crossChain={crossChain && unwrapSource === 'sustry'}
+                  value={crossOut ? (receiveOn as number) : asset}
+                  disabled={busy}
+                  onChange={pickReceiveChoice}
+                />
               )
             }
             value={receiveValue}
@@ -899,14 +995,22 @@ export default function UstryReceiptWrapper({
             loading={viaUsdc && quoting}
           />
         )}
-        <FundRoute
-          route={route}
-          progress={progress}
-          preview={entered > 0n && (!viaUsdc || quoteReady)}
-        />
+        {crossOut ? (
+          outRoute && (
+            <FundRoute route={outRoute} progress={IDLE} preview={entered > 0n && !overBalance && quoteReady} />
+          )
+        ) : (
+          <FundRoute
+            route={route}
+            progress={progress}
+            preview={entered > 0n && (!viaUsdc || quoteReady)}
+          />
+        )}
         <div className="well space-y-1.5 rounded-lg p-3 text-[12.5px]">
           <div className="flex justify-between gap-2">
-            <span className="text-muted-foreground">Minimum you receive</span>
+            <span className="text-muted-foreground">
+              {crossOut ? 'Minimum swapped into USDC' : 'Minimum you receive'}
+            </span>
             <span className="num text-right">{minimumText}</span>
           </div>
           {product === 'ptyt' && (
@@ -1014,7 +1118,19 @@ export default function UstryReceiptWrapper({
               {viaUsdc ? ', including the USDC swap' : ''}.
             </p>
             {!canFinalize && <p className="text-ember-text">{finalizeBlockedReason(m.graceEnd)}</p>}
+            {crossOut && (
+              <p className="text-ember-text">
+                Sending to another chain needs the series finalized first: use Finalize on this page, or
+                pick Stellar under Receive in to finalize and redeem in one action.
+              </p>
+            )}
           </div>
+        )}
+        {crossOut && (
+          <p data-testid="ustry-crosschain-out-note" className="text-xs leading-relaxed text-muted-foreground">
+            The USDC is sent to your own wallet on another chain through Circle, less Circle&apos;s fee.
+            You see the exact amounts before you confirm.
+          </p>
         )}
         {viaUsdc && !entering && quoteReady && quote?.navStaleSecs !== undefined && (
           <p
@@ -1071,6 +1187,30 @@ export default function UstryReceiptWrapper({
             <Wallet className="mr-2 h-4 w-4" aria-hidden />
             Connect Wallet
           </Button>
+        ) : crossOut ? (
+          <UstryCrossChainOut
+            chainId={receiveOn as number}
+            product={product}
+            amount={entered > 0n && !overBalance ? entered : 0n}
+            matured={m.matured}
+            disabled={
+              busy ||
+              m.busy ||
+              !m.onCorrectNetwork ||
+              m.loading ||
+              entered <= 0n ||
+              overBalance ||
+              m.frozen ||
+              exitBlocked ||
+              awaitFinal ||
+              (product === 'ptyt' && factor <= 0n)
+            }
+            onStarted={() => reset({ amount: '' })}
+            onSettled={() => {
+              void m.refresh();
+              void refreshBalance();
+            }}
+          />
         ) : (
           <Button
             className={buttonClass}
@@ -1094,13 +1234,20 @@ export default function UstryReceiptWrapper({
           </Button>
         )}
         <p className={cn('text-xs leading-relaxed text-muted-foreground', compact && 'hidden')}>
-          {swapOnly
+          {crossOut
+            ? `On Stellar you sign the ${product === 'ptyt' ? (m.matured ? 'redemption' : 'combine') : 'unwrap'}, the DEX swap into USDC, and the approve and send; then once on the other chain to receive.`
+            : swapOnly
             ? 'One wallet confirmation: the Stellar DEX swap. The series is not involved.'
             : viaUsdc
             ? `Two wallet confirmations: the DEX swap and the series ${entering ? 'deposit' : 'payout'}. If the second one fails, the USTRY stays in your wallet${entering ? ' and you can pay with USTRY to finish without swapping again' : ''}.`
             : 'One wallet confirmation, straight to the series.'}{' '}
           {CONVERSION.feeAssetLabel === 'XLM' ? 'XLM' : 'Test XLM'} is needed for fees.
         </p>
+          </>
+        )}
+        {/* Deposits from, and exits to, other chains: in progress, paused, or just finished. */}
+        <JourneyList target={product === 'ptyt' ? 'ustryMint' : 'ustryWrap'} />
+        <WithdrawList source={product === 'ptyt' ? 'ustryCombine' : 'ustryUnwrap'} />
       </CardContent>
     </Card>
   );

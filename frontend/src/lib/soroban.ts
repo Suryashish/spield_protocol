@@ -56,8 +56,10 @@ let writeSince = 0;
  * not exist — those are *answers*. Asking a second endpoint the same question returns the same
  * answer, one timeout later. Only unreachability, rate limits and 5xx are worth failing over.
  */
-const isTransportFailure = (e: unknown): boolean => {
+export const isTransportFailure = (e: unknown): boolean => {
   if (e == null) return false;
+  // A simulation that ran and reverted is an answer, however its text happens to read.
+  if (isContractReadError(e)) return false;
   const err = e as { response?: { status?: number }; status?: number; message?: string };
   const status = err.response?.status ?? err.status;
   // 403 belongs here with 429: proxies in front of these endpoints return it for throttling and
@@ -71,12 +73,59 @@ const isTransportFailure = (e: unknown): boolean => {
     msg.includes('load failed') ||
     msg.includes('networkerror') ||
     msg.includes('network error') ||
+    msg.includes('network request failed') ||
+    msg.includes('err_network') ||
     msg.includes('timed out') ||
     msg.includes('timeout') ||
     msg.includes('aborted') ||
     msg.includes('econnrefused') ||
-    msg.includes('enotfound')
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('eai_again') ||
+    msg.includes('socket hang up') ||
+    msg.includes('enotfound') ||
+    // A JSON-RPC error body carries no HTTP status, only text.
+    msg.includes('too many requests') ||
+    msg.includes('rate limit') ||
+    msg.includes('bad gateway') ||
+    msg.includes('service unavailable') ||
+    msg.includes('gateway timeout')
   );
+};
+
+/**
+ * A simulation that **ran** and reverted: the contract's own answer, not a transport failure.
+ *
+ * Thrown by {@link readContract}. The message is unchanged from before (`<method> failed: <host
+ * error>`), so existing text matching keeps working; the class exists so read helpers can tell
+ * "the chain said no" from "we could not ask", which must never be treated alike: a throttled
+ * balance read is not a zero balance, and a dropped receipt read is not a missing receipt.
+ */
+export class ContractReadError extends Error {
+  readonly method: string;
+  readonly detail: string;
+  constructor(method: string, detail: string) {
+    super(`${method} failed: ${detail}`);
+    this.name = 'ContractReadError';
+    this.method = method;
+    this.detail = detail;
+  }
+}
+
+/** Is `e` a {@link ContractReadError}? Name-checked too, so it survives a second bundle copy. */
+export const isContractReadError = (e: unknown): e is ContractReadError =>
+  e instanceof ContractReadError || (e as { name?: unknown } | null)?.name === 'ContractReadError';
+
+/**
+ * The contract error code a failed simulation reports: the first `Error(Contract, #N)` in its
+ * text, which is the one the invoked contract panicked with (later ones are diagnostic events).
+ * `null` for anything else, including every transport failure.
+ */
+export const contractErrorCode = (e: unknown): number | null => {
+  if (e == null) return null;
+  const text = String((e as { message?: unknown }).message ?? e);
+  const m = /Error\(Contract, #(\d+)\)/.exec(text);
+  return m ? Number(m[1]) : null;
 };
 
 const withTimeout = <T>(work: Promise<T>): Promise<T> =>
@@ -146,50 +195,70 @@ const release = () => {
   waiting.shift()?.();
 };
 
+/** Randomise a backoff by up to 50%, so a throttled burst does not retry in lockstep. */
+const jitter = (ms: number) => ms + Math.floor(Math.random() * ms * 0.5);
+
 const walk = async <T>(
   servers: rpc.Server[],
   start: number,
   onStick: (idx: number) => void,
   op: (s: rpc.Server) => Promise<T>,
+  /**
+   * Full passes over the pool. Reads take more than one: the public mainnet RPC answers bursts
+   * with 429/5xx for a second or two at a time, and when the only fallback is itself down every
+   * endpoint fails within one pass. A second pass after a short pause rides that out, where
+   * failing fast turned one throttled second into "Couldn't reach the network".
+   */
+  rounds = 1,
 ): Promise<T> => {
   let lastErr: unknown = new Error('No RPC endpoint configured');
-  for (let i = 0; i < servers.length; i++) {
-    const idx = (start + i) % servers.length;
-    // Retry a THROTTLED endpoint in place before moving on. Failing over on a 429 just relocates
-    // the burst to the next endpoint and throttles that one too; backing off actually resolves it.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      let throttled: boolean;
-      await acquire();
-      try {
-        const out = await withTimeout(op(servers[idx]));
-        if (idx !== start) onStick(idx);
-        return out;
-      } catch (e) {
-        if (!isTransportFailure(e)) throw e;
-        lastErr = e;
-        throttled = isRateLimited(e);
-      } finally {
-        release();
+  for (let round = 0; round < rounds; round++) {
+    if (round > 0) await sleep(jitter(600 * 2 ** (round - 1)));
+    for (let i = 0; i < servers.length; i++) {
+      const idx = (start + i) % servers.length;
+      // Retry a THROTTLED endpoint in place before moving on. Failing over on a 429 just relocates
+      // the burst to the next endpoint and throttles that one too; backing off actually resolves it.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let throttled: boolean;
+        await acquire();
+        try {
+          const out = await withTimeout(op(servers[idx]));
+          if (idx !== start) onStick(idx);
+          return out;
+        } catch (e) {
+          if (!isTransportFailure(e)) throw e;
+          lastErr = e;
+          throttled = isRateLimited(e);
+        } finally {
+          release();
+        }
+        // eslint knows the try either returns or throws, so `throttled` is always assigned here.
+        // Back off OUTSIDE the semaphore. Sleeping while holding a slot would starve the queue and
+        // turn one throttled call into a stall for every read behind it.
+        if (throttled && attempt < 2) {
+          await sleep(jitter(250 * 2 ** attempt));
+          continue;
+        }
+        break;
       }
-      // eslint knows the try either returns or throws, so `throttled` is always assigned here.
-      // Back off OUTSIDE the semaphore. Sleeping while holding a slot would starve the queue and
-      // turn one throttled call into a stall for every read behind it.
-      if (throttled && attempt < 2) {
-        await sleep(250 * 2 ** attempt);
-        continue;
-      }
-      break;
     }
   }
-  throw lastErr;
+  // Always an Error: a JSON-RPC error body is a plain `{ code, message }` object, and rejecting
+  // with that loses the stack and prints as "[object Object]" wherever it surfaces.
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error(String((lastErr as { message?: unknown } | null)?.message ?? lastErr));
 };
+
+/** Passes over the read pool before a read gives up. See `walk`. */
+const READ_ROUNDS = 2;
 
 const failover = <T>(op: (s: rpc.Server) => Promise<T>): Promise<T> => {
   if (activeIdx !== 0 && Date.now() - activeSince > STICKY_MS) activeIdx = 0;
   return walk(readPool, activeIdx, (i) => {
     activeIdx = i;
     activeSince = Date.now();
-  }, op);
+  }, op, READ_ROUNDS);
 };
 
 /** Same, over the write pool. Used by {@link writeContract} for every call in a transaction flow. */
@@ -296,7 +365,7 @@ export const readContract = async <T = unknown>(
 
   const sim = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(`${method} failed: ${sim.error}`);
+    throw new ContractReadError(method, sim.error);
   }
   const retval = sim.result?.retval;
   if (!retval) return undefined as T;
@@ -442,6 +511,12 @@ export const writeContract = async (
    * must never lose the hash of a transaction that may land (a CCTP burn can only be found by it).
    */
   onSigned?: (hash: string) => void,
+  /**
+   * `ignoreSeriesChange`: do not refuse when the UI's selected series changes during the wallet
+   * prompt. Only for callers that name every contract explicitly and do not depend on the
+   * selection (cross-chain journeys acting on their stored ids). Default: refuse, as before.
+   */
+  options?: { ignoreSeriesChange?: boolean },
 ): Promise<WriteResult> => {
   const selectedSeries = getActiveSeriesRevision();
   const contract = new Contract(contractId);
@@ -479,7 +554,7 @@ export const writeContract = async (
     throw new Error(error.message || 'Transaction was rejected in the wallet.');
   }
 
-  if (getActiveSeriesRevision() !== selectedSeries) throw new Error('Series changed while signing. Review the selected series and try again.');
+  if (!options?.ignoreSeriesChange && getActiveSeriesRevision() !== selectedSeries) throw new Error('Series changed while signing. Review the selected series and try again.');
   const signed = TransactionBuilder.fromXDR(signedTxXdr, NETWORK.passphrase);
   const requestedHash = prepared.hash();
   const signedHash = signed.hash();

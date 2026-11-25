@@ -29,7 +29,15 @@
  */
 
 import { SR_CONTRACTS, SR_DEPLOYED } from './config';
-import { addr, i128, readContract, u64, writeContract } from './soroban';
+import {
+  addr,
+  contractErrorCode,
+  i128,
+  isContractReadError,
+  readContract,
+  u64,
+  writeContract,
+} from './soroban';
 import type { PositionValue, Solvency } from './spield';
 import type { Receipt, VaultStats } from './vault';
 import type { LpPosition, MarketStats } from './market';
@@ -59,6 +67,22 @@ const toNum = (v: unknown): number => {
 };
 
 /**
+ * The fallback when the contract **answered** with an error (a reverted simulation: an older
+ * deployment without the method, a contract that is not there); a rethrow for anything else.
+ *
+ * A transport failure (429, 5xx, a dropped connection, a timeout) is not an answer. Turning it into
+ * a default is what made a throttled refresh look like real data: "not paused", no vault, zero.
+ * Rethrown, it reaches `ProtocolContext`, which keeps the last good value and flags it stale.
+ */
+const answerOr = <T>(e: unknown, fallback: T): T => {
+  if (isContractReadError(e)) return fallback;
+  throw e;
+};
+
+/** `srvault`'s `ReceiptNotFound` (`shared::errors::Error::ReceiptNotFound = 60`). */
+const RECEIPT_NOT_FOUND = 60;
+
+/**
  * Protocol-wide solvency, mapped from the engine's own view.
  *
  * v1's tuple is `(backing, principal, unclaimed)` in USDC. The engine reports SR held against SR
@@ -83,8 +107,8 @@ export const getMaturity = async (): Promise<number | null> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return null;
   try {
     return toNum(await readContract(SR_CONTRACTS.yieldEngine, 'expiry', []));
-  } catch {
-    return null;
+  } catch (e) {
+    return answerOr(e, null);
   }
 };
 
@@ -98,8 +122,8 @@ export const getPaused = async (): Promise<boolean> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return false;
   try {
     return Boolean(await readContract(SR_CONTRACTS.sr, 'is_paused', []));
-  } catch {
-    return false;
+  } catch (e) {
+    return answerOr(e, false);
   }
 };
 
@@ -163,8 +187,8 @@ export const getVaultStats = async (): Promise<VaultStats | null> => {
       rateBps: toNum(s.rate_bps),
       maturity: toNum(s.maturity),
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return answerOr(e, null);
   }
 };
 
@@ -174,6 +198,12 @@ export const getVaultStats = async (): Promise<VaultStats | null> => {
  * Scans ids with a miss counter, mirroring v1 — the vault stores receipts by id and exposes no
  * owner index. Bounded at `maxScan`, and five consecutive misses end the scan, so an empty vault
  * costs a handful of reads rather than the full range.
+ *
+ * **Only the vault's own "no such receipt" answer (`Error(Contract, #60)`) is a miss.** Any other
+ * failure — a 429, a dropped connection, a timeout — throws. Counting those as misses ended the
+ * scan early on a throttled RPC and resolved a short (often empty) list, which the dashboard showed
+ * as "No receipts yet" to a holder, with no sign anything had gone wrong. Thrown, the caller keeps
+ * the last list it had and marks it stale.
  */
 export const getOwnerReceipts = async (owner: string, maxScan = 64): Promise<Receipt[]> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS?.vault) return [];
@@ -190,8 +220,15 @@ export const getOwnerReceipts = async (owner: string, maxScan = 64): Promise<Rec
     );
     for (let i = 0; i < ids.length && misses < 5; i += 1) {
       const r = results[i];
-      // A missing receipt is an end-of-list signal, not an error.
-      if (r.status === 'rejected' || !r.value) {
+      if (r.status === 'rejected') {
+        // A missing receipt is an end-of-list signal, not an error. Anything else is a failed read.
+        if (isContractReadError(r.reason) && contractErrorCode(r.reason) === RECEIPT_NOT_FOUND) {
+          misses += 1;
+          continue;
+        }
+        throw r.reason;
+      }
+      if (!r.value) {
         misses += 1;
         continue;
       }
@@ -260,8 +297,8 @@ const effectiveFeeBps = async (): Promise<number> => {
     );
     if (fee <= 0n) return 0;
     return Number((fee * 10_000n * 100n) / NOTIONAL) / 100;
-  } catch {
-    return 0;
+  } catch (e) {
+    return answerOr(e, 0);
   }
 };
 
@@ -576,15 +613,17 @@ export const redeemRemaining = async (receiptId: number): Promise<bigint> => {
     return toBig(
       await readContract<unknown>(SR_CONTRACTS.vault, 'redeem_remaining', [u64(receiptId)]),
     );
-  } catch {
+  } catch (e) {
+    // A failed read is not "nothing owed": that would hide a redeemable receipt just the same.
+    if (!isContractReadError(e)) throw e;
     // An older vault without `redeem_remaining` (e.g. testnet-series-2) never collects partially,
     // so an open receipt still owes its whole payout. Never report 0 just because the method is
     // missing: that would hide a redeemable receipt.
     try {
       const r = await readContract<Record<string, unknown>>(SR_CONTRACTS.vault, 'get_receipt', [u64(receiptId)]);
       return r?.open === true ? toBig(r.payout) - toBig(r.collected ?? 0) : 0n;
-    } catch {
-      return 0n;
+    } catch (e2) {
+      return answerOr(e2, 0n);
     }
   }
 };

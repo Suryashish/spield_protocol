@@ -1,8 +1,10 @@
 import { xdr } from '@stellar/stellar-sdk';
-import { decodeFunctionResult, encodeFunctionData, getAddress, isAddress, pad, parseAbi } from 'viem';
+import { decodeFunctionResult, encodeFunctionData, getAddress, isAddress, keccak256, pad, parseAbi } from 'viem';
 
 import {
+  TxPendingError,
   addFeeBuffer,
+  assertCctpEnabled,
   calculateProtocolFee,
   hexToBytes,
   sendEvmTransaction,
@@ -74,6 +76,7 @@ export const fetchStellarSourceFeeBps = async (
   destDomain: number,
   finalityThreshold: number = FAST_FINALITY,
 ): Promise<string> => {
+  assertCctpEnabled(config);
   const base = config.iris.replace(/\/v2\/messages\/?$/, '');
   const res = await fetch(`${base}/v2/burn/USDC/fees/${STELLAR_DOMAIN}/${destDomain}`);
   if (!res.ok) throw new Error(`Circle fee service returned ${res.status}.`);
@@ -178,6 +181,7 @@ export const fetchStellarAttestation = async (
   config: CctpConfig,
   burnHash: string,
 ): Promise<{ message: Hex; attestation: Hex } | null> => {
+  assertCctpEnabled(config);
   const res = await fetch(`${config.iris}/${STELLAR_DOMAIN}?transactionHash=${burnHash}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Circle's attestation service returned ${res.status}.`);
@@ -253,12 +257,90 @@ export const simulateEvmReceive = async (
   return r.error ?? null;
 };
 
-/** Submit the destination mint from the user's EVM wallet. Returns the transaction hash. */
-export const receiveOnEvm = (
+/**
+ * The destination mint was SENT (`hash`) but not seen confirmed in time. It may still confirm, so
+ * a retry must not send a second one while it is pending: check again in a minute. (A second send
+ * could never mint twice — `usedNonces` — but it would cost gas and confuse the record.)
+ */
+export class ReceivePendingError extends TxPendingError {
+  constructor(hash: string) {
+    super(hash, `The receive (${hash}) was sent and may still confirm. Check again in a minute; it will not be sent twice.`);
+    this.name = 'ReceivePendingError';
+  }
+}
+
+/** A sent receive that the chain no longer knows after this long may be sent again. */
+const RECEIVE_DROP_AFTER_MS = 10 * 60_000;
+const PENDING_RECEIVES_KEY = 'spield.cctp.pendingEvmReceives.v1';
+const pendingMemory = new Map<string, { hash: string; at: number }>();
+
+const readPendingReceives = (): Record<string, { hash: string; at: number }> => {
+  try {
+    if (typeof window === 'undefined') return {};
+    const parsed = JSON.parse(window.localStorage.getItem(PENDING_RECEIVES_KEY) ?? '{}') as unknown;
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, { hash: string; at: number }> : {};
+  } catch {
+    return {};
+  }
+};
+
+const writePendingReceive = (key: string, value: { hash: string; at: number } | null) => {
+  if (value) pendingMemory.set(key, value);
+  else pendingMemory.delete(key);
+  try {
+    if (typeof window === 'undefined') return;
+    const all = readPendingReceives();
+    if (value) all[key] = value;
+    else delete all[key];
+    window.localStorage.setItem(PENDING_RECEIVES_KEY, JSON.stringify(all));
+  } catch {
+    // Storage unavailable: the in-memory record still guards this tab.
+  }
+};
+
+/**
+ * Submit the destination mint from the user's EVM wallet. Returns the transaction hash.
+ *
+ * The hash is recorded (per message, in this browser) the moment the wallet returns it. A later
+ * call for the same message first asks the chain about that hash: confirmed → returns it; still
+ * known / unreadable / sent under 10 minutes ago → throws {@link ReceivePendingError} WITHOUT
+ * sending; reverted or long gone → sends again. A confirmation not seen in time also throws
+ * {@link ReceivePendingError} with the hash, instead of a generic failure.
+ */
+export const receiveOnEvm = async (
   provider: Eip1193Provider,
   from: string,
   network: NetworkKey,
   message: Hex,
   attestation: Hex,
-): Promise<string> =>
-  sendEvmTransaction(provider, from, EVM_MESSAGE_TRANSMITTER[network], receiveCalldata(message, attestation));
+): Promise<string> => {
+  const key = `${network}:${keccak256(message)}`;
+  const prior = pendingMemory.get(key) ?? readPendingReceives()[key];
+  if (prior && typeof prior.hash === 'string') {
+    const receipt = await (provider.request({ method: 'eth_getTransactionReceipt', params: [prior.hash] }) as Promise<{ status?: Hex } | null>)
+      .catch(() => undefined);
+    if (receipt === undefined) throw new ReceivePendingError(prior.hash);
+    if (receipt && receipt.status !== '0x0') {
+      writePendingReceive(key, null);
+      return prior.hash;
+    }
+    if (!receipt) {
+      const known = await provider.request({ method: 'eth_getTransactionByHash', params: [prior.hash] }).catch(() => undefined);
+      if (known !== null || Date.now() - prior.at < RECEIVE_DROP_AFTER_MS) throw new ReceivePendingError(prior.hash);
+    }
+    // Reverted, or dropped long ago: nothing is pending, so a new receive may be sent.
+    writePendingReceive(key, null);
+  }
+  try {
+    const hash = await sendEvmTransaction(provider, from, EVM_MESSAGE_TRANSMITTER[network], receiveCalldata(message, attestation), {
+      onSubmitted: (h) => writePendingReceive(key, { hash: h, at: Date.now() }),
+    });
+    writePendingReceive(key, null);
+    return hash;
+  } catch (error) {
+    if (error instanceof TxPendingError) throw new ReceivePendingError(error.hash);
+    // Reverted (or never sent): nothing is pending.
+    writePendingReceive(key, null);
+    throw error;
+  }
+};

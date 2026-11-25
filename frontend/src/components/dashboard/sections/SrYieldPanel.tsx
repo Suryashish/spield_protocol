@@ -68,14 +68,19 @@ const SrYieldPanel = () => {
   const [claimUsdc, setClaimUsdc] = useState<bigint>(0n);
 
   const refresh = useCallback(async () => {
-    if (!SR_DEPLOYED) return;
-    const [sol, s] = await Promise.all([getSolvency(), getMarketStats()]);
-    setSolvency(sol);
-    setStats(s);
-    if (address) {
-      const [p, q] = await Promise.all([getPortfolio(address), quoteClaimYieldUsdc(address)]);
-      setPortfolio(p);
-      setClaimUsdc(q);
+    try {
+      if (!SR_DEPLOYED) return;
+      const [sol, s] = await Promise.all([getSolvency(), getMarketStats()]);
+      setSolvency(sol);
+      setStats(s);
+      if (address) {
+        const [p, q] = await Promise.all([getPortfolio(address), quoteClaimYieldUsdc(address)]);
+        setPortfolio(p);
+        setClaimUsdc(q);
+      }
+    } catch {
+      // A failed network read keeps the last values on screen instead of an unhandled rejection
+      // (the dashboard's network banner reports the outage); the next poll retries.
     }
   }, [address]);
 

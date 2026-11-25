@@ -11,6 +11,8 @@ import {
   writeContract,
   type WriteResult,
   simulateCall,
+  contractErrorCode,
+  isContractReadError,
 } from './soroban';
 
 /**
@@ -181,8 +183,8 @@ export const getMarketStats = async (): Promise<SrMarketStats | null> => {
       treasuryEarned: toBig(treasuryEarned),
       treasuryFeeShareBps: Number(toBig(feeShare)),
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return answerOr(e, null);
   }
 };
 
@@ -207,75 +209,124 @@ export const getSolvency = async (): Promise<SrSolvency | null> => {
       index: toBig(index),
       yieldFeeBps: Number(toBig(feeBps)),
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return answerOr(e, null);
   }
 };
 
-/** Read a token balance, tolerating the "no trustline" error a classic SAC throws. */
+/**
+ * The error codes a Stellar Asset Contract's `balance` panics with when the holder has no entry
+ * to read: `TrustlineMissingError` (#13) for a classic account without the trustline, and
+ * `AccountMissingError` (#6) for an account that does not exist.
+ */
+const SAC_NO_ENTRY_CODES = new Set([6, 13]);
+
+/**
+ * Is `e` the chain saying "this holder has no balance entry" — as opposed to any other failure?
+ *
+ * Only that one answer means "zero" (or "needs a trustline"). A 429, a dropped connection or a
+ * timeout means we never asked, and reading those as an empty wallet is how a throttled refresh
+ * showed a holder zero balances and an "Enable PT" button for a trustline they already had.
+ */
+export const isMissingBalanceEntry = (e: unknown): boolean => {
+  if (!isContractReadError(e)) return false;
+  const code = contractErrorCode(e);
+  if (code !== null) return SAC_NO_ENTRY_CODES.has(code);
+  const text = e.message.toLowerCase();
+  return text.includes('trustline entry is missing') || text.includes('account entry is missing');
+};
+
+/**
+ * For a read whose failure has a meaningful default: the default when the contract **answered**
+ * with an error (a reverted simulation, e.g. a method an older deployment lacks), and a rethrow for
+ * everything else, so a transport failure reaches the caller as a failure rather than as data.
+ */
+const answerOr = <T>(e: unknown, fallback: T): T => {
+  if (isContractReadError(e)) return fallback;
+  throw e;
+};
+
+/**
+ * Read a token balance. A missing trustline/account is a real zero; any other failure throws, so
+ * a caller keeps the last balance it knew instead of showing 0.
+ */
 const safeBalance = async (contract: string, owner: string): Promise<bigint> => {
   try {
     return toBig(await readContract(contract, 'balance', [addr(owner)]));
-  } catch {
-    return 0n;
+  } catch (e) {
+    if (isMissingBalanceEntry(e)) return 0n;
+    throw e;
   }
 };
 
 /**
  * Whether `owner` can receive PT. PT is a classic asset, so without a trustline the SAC's
- * `balance` call errors — which is exactly what we use to detect it.
+ * `balance` call fails with `TrustlineMissingError` — which is exactly what we use to detect it.
+ *
+ * **Throws** on anything else (rate limits, network failures, an unexpected revert): "we could not
+ * ask" must never be reported as "you need a trustline".
  */
 export const needsPtTrustline = async (owner: string): Promise<boolean> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return false;
   try {
     await readContract(SR_CONTRACTS.pt, 'balance', [addr(owner)]);
     return false;
-  } catch {
-    return true;
+  } catch (e) {
+    if (isMissingBalanceEntry(e)) return true;
+    throw e;
   }
 };
 
+/**
+ * The wallet's whole SR-stack holding.
+ *
+ * `null` only when the stack is not deployed. Every read failure that is not a real answer
+ * **throws** — it used to resolve `null`, which every caller rendered as an empty wallet: zero
+ * balances, "No open positions", and an "Enable PT" prompt, all from one throttled request.
+ */
 export const getPortfolio = async (owner: string): Promise<SrPortfolio | null> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return null;
   const c = SR_CONTRACTS;
-  try {
-    const [rate, usdc, sr, pt, yt, claimable, interest, missingTrustline] = await Promise.all([
-      getExchangeRate(),
-      safeBalance(c.usdc, owner),
-      safeBalance(c.sr, owner),
-      safeBalance(c.pt, owner),
-      // YT lives on the engine itself.
-      safeBalance(c.yieldEngine, owner),
-      readContract(c.yieldEngine, 'claimable_interest', [addr(owner)]).catch(() => 0n),
-      readContract(c.yieldEngine, 'interest_of', [addr(owner)]).catch(() => null),
-      needsPtTrustline(owner),
-    ]);
-    const claim = toBig(claimable);
-    const rec = (interest ?? {}) as Record<string, unknown>;
-    return {
-      usdc,
-      sr,
-      srAsUsdc: srToUsdc(sr, rate),
-      pt,
-      yt,
-      claimableYield: claim,
-      claimableYieldAsUsdc: srToUsdc(claim, rate),
-      withdrawn: toBig(rec.withdrawn),
-      hasPtTrustline: !missingTrustline,
-    };
-  } catch {
-    return null;
-  }
+  const [rate, usdc, sr, pt, yt, claimable, interest, missingTrustline] = await Promise.all([
+    getExchangeRate(),
+    safeBalance(c.usdc, owner),
+    safeBalance(c.sr, owner),
+    safeBalance(c.pt, owner),
+    // YT lives on the engine itself.
+    safeBalance(c.yieldEngine, owner),
+    // An engine that answers with an error here has nothing to report (older deployments); one
+    // we could not reach is a failed read.
+    readContract(c.yieldEngine, 'claimable_interest', [addr(owner)]).catch((e: unknown) => answerOr(e, 0n)),
+    readContract(c.yieldEngine, 'interest_of', [addr(owner)]).catch((e: unknown) => answerOr(e, null)),
+    needsPtTrustline(owner),
+  ]);
+  const claim = toBig(claimable);
+  const rec = (interest ?? {}) as Record<string, unknown>;
+  return {
+    usdc,
+    sr,
+    srAsUsdc: srToUsdc(sr, rate),
+    pt,
+    yt,
+    claimableYield: claim,
+    claimableYieldAsUsdc: srToUsdc(claim, rate),
+    withdrawn: toBig(rec.withdrawn),
+    hasPtTrustline: !missingTrustline,
+  };
 };
 
+/**
+ * The wallet's LP position. `null` when the stack is not deployed or the market answers with an
+ * error; a transport failure throws, so a caller keeps the position it last showed.
+ */
 export const getLpPosition = async (owner: string): Promise<SrLpPosition | null> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return null;
   try {
     const t = ((await readContract(SR_CONTRACTS.market, 'lp_position', [addr(owner)])) ??
       []) as unknown[];
     return { shares: toBig(t[0]), ptClaim: toBig(t[1]), srClaim: toBig(t[2]) };
-  } catch {
-    return null;
+  } catch (e) {
+    return answerOr(e, null);
   }
 };
 

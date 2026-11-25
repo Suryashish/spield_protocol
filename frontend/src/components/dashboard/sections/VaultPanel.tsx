@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Loader2, Wallet, AlertTriangle, ShieldCheck, Lock, Coins, ArrowRight } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from './AmountField';
+import FundRoute, { type RouteProgress } from '../ustry/FundRoute';
 import { useWallet } from '@/context/WalletContext';
 import { useProtocol } from '@/context/ProtocolContext';
 import { useSeries } from '@/context/SeriesContext';
@@ -17,6 +18,10 @@ import { vaultLockCard } from '@/lib/shareCard';
 import { NETWORK, VAULT_DEPLOYED } from '@/lib/config';
 import { CrossChainVaultDeposit, PayFromPicker, type PayFrom } from './VaultCrossChain';
 import { JourneyList } from './BridgeJourney';
+import { vaultRoute } from '@/lib/crosschain-route';
+
+/** USDC → Fixed Vault → receipt: one signature (the vault does its own Blend and market work). */
+const DEPOSIT_ROUTE = vaultRoute('enter');
 
 const bpsToPct = (bps: number) => (bps / 100).toFixed(2);
 
@@ -48,6 +53,19 @@ const VaultPanel = () => {
   const [quoting, setQuoting] = useState(false);
   // Where the USDC comes from: the Stellar wallet, or another chain (bridged in by Circle CCTP).
   const [payFrom, setPayFrom] = useState<PayFrom>('stellar');
+  /** The "how your funds move" strip: the deposit in flight, or how the last one ended. */
+  const [progress, setProgress] = useState<RouteProgress>({ state: 'idle' });
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+    },
+    [],
+  );
+  const resetProgress = () => {
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'idle' });
+  };
 
   const matured = isCurrentEnded || (vaultStats?.maturity !== undefined && (Date.now() / 1000) >= vaultStats.maturity);
 
@@ -131,6 +149,8 @@ const VaultPanel = () => {
       openWalletPicker();
       return;
     }
+    if (doneTimer.current) clearTimeout(doneTimer.current);
+    setProgress({ state: 'running', step: 0 });
     const ok = await run(
       'Lock fixed rate',
       () => deposit(address, amount),
@@ -144,12 +164,24 @@ const VaultPanel = () => {
           })
         : undefined,
     );
-    if (ok) setAmount('');
+    if (ok) {
+      setAmount('');
+      setProgress({ state: 'done' });
+      doneTimer.current = setTimeout(() => setProgress({ state: 'idle' }), 4500);
+    } else {
+      setProgress({ state: 'failed', step: 0 });
+    }
   };
 
-  const setMax = () => setAmount(usdcBalance > 0 ? String(usdcBalance) : '');
+  // A new amount describes a new deposit: the last one's finished or failed strip no longer applies.
+  const onAmount = (next: string) => {
+    setAmount(next);
+    if (progress.state === 'done' || progress.state === 'failed') resetProgress();
+  };
 
-  const picker = <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); }} disabled={busy} />;
+  const setMax = () => onAmount(usdcBalance > 0 ? String(usdcBalance) : '');
+
+  const picker = <PayFromPicker value={payFrom} onChange={(next) => { setPayFrom(next); setAmount(''); resetProgress(); }} disabled={busy} />;
 
   const payout = liveQuote?.payout ?? 0n;
   const coupon = liveQuote?.coupon ?? 0n;
@@ -187,7 +219,7 @@ const VaultPanel = () => {
           token="USDC"
           tokenControl={picker}
           value={amount}
-          onChange={setAmount}
+          onChange={onAmount}
           disabled={!VAULT_DEPLOYED}
           balance={`${isConnected ? formatAmount(balances.usdc) : '0.00'} USDC`}
           onMax={isConnected ? setMax : undefined}
@@ -212,6 +244,16 @@ const VaultPanel = () => {
           hint={amountValid && liveQuote ? `+ ${formatAmount(coupon)} fixed coupon` : undefined}
           hintTone="brand"
         />
+
+        {/* How the funds move: USDC into the vault for a receipt, in one signature. Not on a
+            closed vault (matured, not deployed, or with no capacity): there is no route to take. */}
+        {VAULT_DEPLOYED && !matured && !noCapacity && (
+          <FundRoute
+            route={DEPOSIT_ROUTE}
+            progress={progress}
+            preview={amountValid && !overBalance && !overCapacity && !quoting && liveQuote !== null}
+          />
+        )}
 
         {/* Summary — just the two facts the hero payout box doesn't already state.
             The coupon/total payout are shown above; vault-wide stats (APR, maturity,

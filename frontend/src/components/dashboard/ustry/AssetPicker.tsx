@@ -23,7 +23,8 @@ const OPTIONS: PickerOption<FundAsset>[] = [
   { id: 'ustry', name: 'USTRY', note: 'Direct, no swap' },
 ];
 
-function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
+/** The asset's round glyph, as the picker shows it (also used by the USTRY cross-chain picker). */
+export function Disc({ asset, size }: { asset: PickerAsset; size: 'sm' | 'md' }) {
   const icon = size === 'sm' ? 11 : 13;
   return (
     <span

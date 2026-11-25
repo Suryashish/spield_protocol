@@ -15,13 +15,14 @@ export type FundAsset = 'usdc' | 'ustry';
 export type RouteProduct = 'receipt' | 'ptyt';
 export type RouteDirection = 'enter' | 'exit';
 
-/** `sr` is the Blend-backed SR share (see `blend-route.ts`). */
-export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'yt' | 'receipt' | 'sr';
-export type RouteNode = { kind: RouteNodeKind; label: string };
+/** `sr` is the Blend-backed SR share (see `blend-route.ts`). `chain` is USDC on another chain
+ *  (its network icon comes from `chain`), `lp` a liquidity position. */
+export type RouteNodeKind = 'usdc' | 'ustry' | 'ptyt' | 'pt' | 'yt' | 'receipt' | 'sr' | 'chain' | 'lp';
+export type RouteNode = { kind: RouteNodeKind; label: string; chain?: string };
 export type RouteEdge = {
   /** `dex`: the Stellar DEX swap. `series`: the series contract call. `market`: a trade on a
    *  PT/YT market. `blend`: a supply to, or withdrawal from, the Blend lending pool. */
-  kind: 'dex' | 'series' | 'market' | 'blend';
+  kind: 'dex' | 'series' | 'market' | 'blend' | 'cctp';
   /** Pill on the connector. `short` is used where the strip is narrow. */
   label: string;
   short: string;
@@ -33,6 +34,9 @@ export type RouteEdge = {
    * share an index.
    */
   tx?: number;
+  /** Wallet confirmations this hop takes (default 1). A Circle CCTP hop spans approve + send on
+   *  one chain and the receive on the other. */
+  signatures?: number;
 };
 export type FundRoute = {
   nodes: RouteNode[];

@@ -347,20 +347,19 @@ export const getSeriesById = (id: string): SeriesConfig | undefined => {
 };
 
 /**
- * Returns default series ID for the network:
- * Prefers the first live series for that network.
+ * Returns default series ID for the network: the live Blend series with the most time left,
+ * falling back to the newest registered one (`mainnet-series-2` / `testnet-series-3`) when every
+ * series has ended. `isDemo` pins mainnet to the demo series.
  */
 export const getDefaultSeriesId = (network: NetworkKey, isDemo: boolean = false): string => {
-  if (network === 'mainnet') {
-    if (isDemo) return 'mainnet-demo';
-    return 'mainnet-series-2';
-  }
-  // Testnet: the live Blend series with the most time left, so a newly registered series takes
-  // over by itself and nobody lands on an ended one while a live one exists.
+  if (network === 'mainnet' && isDemo) return 'mainnet-demo';
+  // The live Blend series with the most time left, so a newly registered series takes over by
+  // itself and nobody lands on an ended one while a live one exists. The demo series is never a
+  // candidate: it is a throwaway deployment, reachable only through `VITE_MAINNET_DEMO`.
   const now = Math.floor(Date.now() / 1000);
   const live = ALL_SERIES
-    .filter((s) => s.network === 'testnet' && s.source === 'blend' && s.expiry > now)
+    .filter((s) => s.network === network && s.source === 'blend' && s.id !== 'mainnet-demo' && s.expiry > now)
     .sort((a, b) => b.expiry - a.expiry)[0];
-  return live?.id ?? 'testnet-series-3';
+  return live?.id ?? (network === 'mainnet' ? 'mainnet-series-2' : 'testnet-series-3');
 };
 
