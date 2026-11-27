@@ -81,7 +81,8 @@ export type SeriesConfig = {
   contracts?: SrContractSet;
 };
 
-type UstryV2Deployment = UstryContractSet & { network: NetworkKey; label: string };
+/** `termDays` is added to a mainnet record after its deploy; records without it are 30-day series. */
+type UstryV2Deployment = UstryContractSet & { network: NetworkKey; label: string; termDays?: number };
 
 /**
  * PT/USTRY markets written by `deploy_ustry_market.mjs` (`ustry-market-<network>-<label>.json`).
@@ -113,7 +114,7 @@ const MAINNET_USTRY_SERIES: SeriesConfig[] = Object.values(
     source: 'ustry',
     id: `mainnet-ustry-${d.label.replace(/^series-/, '')}`,
     name: `USTRY ${d.label.replace(/^series-/, 'Series ')}`,
-    durationLabel: '30 Days',
+    durationLabel: `${d.termDays ?? 30} Days`,
     network: 'mainnet',
     expiry: d.expiry,
     maturityDate: shortDate(d.expiry),
@@ -146,6 +147,30 @@ export const ALL_SERIES: SeriesConfig[] = [
     ustry: { ...ustryDeployment, version: 1, network: 'testnet' },
   },
   // ── Mainnet Series ────────────────────────────────────────────────────────
+  {
+    source: 'blend',
+    id: 'mainnet-series-3',
+    name: 'Series 3',
+    durationLabel: '30 Days',
+    network: 'mainnet',
+    expiry: 1798393289, // 2026-12-27 17:41:29 UTC
+    maturityDate: 'Dec 27, 2026',
+    fixedAprPct: 3.0,
+    depositCapUsdc: 50,
+    ptCode: 'SPLDPT3',
+    description: '30-day mainnet series backed by Blend FixedV2 and Circle USDC. Matures Dec 27, 2026; PT and vault receipts redeem at par after maturity.',
+    contracts: {
+      sr: 'CDAYFUITKOEVBHBRFOVEVFARYBNW3DRUS2WVKUD25ATQ4MZKNBFMEUTD',
+      strategy: 'CA5O6ZTY4DN5FSQ3HOZCTHSS35DU3NTVJIGNTGIGQXR5ZZ2ZWTX2IORP',
+      yieldEngine: 'CD3KTKCMQ6OZ6H7T66TDUGCFJZJQMPQFB7ESZGX6ULJONXDFOGUXF2ZR',
+      market: 'CCPZ64XUKZ43PE2ZYKZTNU6C22NTOYAXEG5C2X277LOXNUAX4MNJO4HM',
+      vault: 'CDIBJVASMQJJG6QE4FZO6GWPKRQPYIXCA2MBTBLW6OS7EC5DXNMWVGED',
+      router: 'CCQKAYTRIKB6FUI5FLVZZ3SD3ZNFNSWUKLGL2YVODJPOSS2KJFG5XGPJ',
+      pt: 'CDYL4VN6ZCBOTAOZV4IV2ZMNADY4RKKRCIIVSLS56SWU4Y5Q6RY6Q23P',
+      ptAsset: 'SPLDPT3:GDGTA5KJEWWLI6DR746WOMMCL7L76F5AAKFYG5YIYQ7VPY5WOB4CIOL2',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+  },
   {
     source: 'blend',
     id: 'mainnet-series-2',

@@ -1,0 +1,20 @@
+{
+  "network": "mainnet",
+  "label": "series-2",
+  "series": "CABEXGWJKJIGOLZVEUIY5PCDFQJMAHGQHK3E3B37PJDVGCPED6NYQVZK",
+  "market": "CCZVKHKUHHRTAGD6CF5ZSTXNVE657RNUBYXZ5B76S473RIT454EBFCAN",
+  "scalarRoot": "160000000000000",
+  "lnFeeRoot": "1000000000",
+  "initialApy": "35000000000",
+  "treasury": "GBUPDAQJPIYQWTJGVPYSBAK5BOHC3DP7ED3AKDAEZ7FJD7NOX56Z7YDF",
+  "treasuryShareBps": 2000,
+  "seed": {
+    "ptFace": "825000239",
+    "ustry": "254212000",
+    "shares": "457956378"
+  },
+  "adminHandoff": "GDJ66WMVVH6MWBL4KORY2HOXWLY4UGFCMP64RC474LUJPQCPQUC4RUFL",
+  "wasm": {
+    "market": "3151df804357e5dc3d9fd6c97302f690a8996b34ccef032945754baf6af1fbe1"
+  }
+}
