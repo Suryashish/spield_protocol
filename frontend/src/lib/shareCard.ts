@@ -640,7 +640,7 @@ const LAYOUT: Record<ShareFormat, Layout> = {
     lineSize: 21,
     lineY: 436,
     stats: 'row',
-    statsY: 528,
+    statsY: 516,
     statsW: 624,
     valueSize: 23,
     urlFoot: null,
@@ -664,7 +664,8 @@ const LAYOUT: Record<ShareFormat, Layout> = {
   },
   story: {
     pad: 84,
-    head: 276,
+    // Below the profile strip Instagram lays over the top of a story.
+    head: 306,
     logo: 52,
     dial: { cx: 540, cy: 3560, r: 2400, seal: -Math.PI / 2, sweep: 0.16, rings: [420] },
     textW: 912,
@@ -782,7 +783,7 @@ const paint = (
   ctx.font = `700 ${Math.round(L.logo * 0.7)}px ${t.display}`;
   put(ctx, 'Spield', x0 + (logo ? L.logo + 12 : 0), L.head + 1, -0.4);
 
-  const pillSize = format === 'wide' ? 13 : format === 'square' ? 14 : 17;
+  const pillSize = format === 'wide' ? 15 : format === 'square' ? 16 : 20;
   const pillTrack = pillSize * 0.06;
   const pillH = Math.round(pillSize * 2.6);
   const pillW = (text: string): number => {
@@ -809,11 +810,38 @@ const paint = (
   const host = new URL(SITE_ORIGIN).host.replace(/^www\./, '');
   const inHeader = L.urlFoot === null;
   const urlLeft = inHeader ? w - x0 - pillW(host) : (w - pillW(host)) / 2;
-  pill(host, urlLeft, L.urlFoot ?? L.head, ink(0.74));
+  // On a mainnet story the trial line takes the address pill's slot, which keeps it above the reply
+  // bar a story viewer lays over the bottom of the frame, and the pill drops below it.
+  const urlY = L.urlFoot !== null && isMainnetTrial() ? L.urlFoot + 76 : (L.urlFoot ?? L.head);
+  pill(host, urlLeft, urlY, ink(0.74));
   // A testnet card must never be passable as real money.
   if (NETWORK.name === 'TESTNET') {
     const right = inHeader ? urlLeft - 10 : w - x0;
     pill('TESTNET', right - pillW('TESTNET'), L.head, rgba(t.tones.ember[1]));
+  }
+  // A mainnet card is one person's part in a guarded trial, and must read that way out of context:
+  // a marker in the header where TESTNET would sit, and the full sentence at the foot.
+  if (isMainnetTrial()) {
+    const right = inHeader ? urlLeft - 10 : w - x0;
+    pill('MAINNET TRIAL', right - pillW('MAINNET TRIAL'), L.head, ink(0.9));
+    // Sized and lit to be read in a feed: secondary to the figure, but a disclosure, not a footnote.
+    const trialSize = format === 'wide' ? 19 : format === 'square' ? 22 : 29;
+    const trialY = format === 'story' ? (L.urlFoot ?? h) : h - (format === 'wide' ? 42 : 58);
+    ctx.font = `400 ${trialSize}px ${t.body}`;
+    ctx.fillStyle = ink(0.74);
+    ctx.textBaseline = 'middle';
+    // A soft shadow in the stage colour lifts it off the glow and the dial's engraving.
+    ctx.shadowColor = rgba(t.stage, 0.9);
+    ctx.shadowBlur = 12;
+    if (format === 'story') {
+      ctx.textAlign = 'center';
+      ctx.fillText(MAINNET_TRIAL_LINE, w / 2, trialY);
+      ctx.textAlign = 'left';
+    } else {
+      ctx.fillText(MAINNET_TRIAL_LINE, x0, trialY);
+    }
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
   }
 
   // ── what happened ──
@@ -1009,4 +1037,17 @@ export const shareFileName = (card: ShareCard): string =>
 
 /** X's compose window, prefilled. It cannot take an image by URL, so the caller copies the card first. */
 export const xIntentUrl = (card: ShareCard): string =>
-  `https://x.com/intent/post?text=${encodeURIComponent(card.text)}&url=${encodeURIComponent(SITE_ORIGIN)}`;
+  `https://x.com/intent/post?text=${encodeURIComponent(sharePostText(card))}&url=${encodeURIComponent(SITE_ORIGIN)}`;
+
+/**
+ * Mainnet is a guarded trial, not an open launch. Every mainnet card and every post it goes out with
+ * says so, so that someone who only sees it in a feed reads it as one person's part in a trial and
+ * not as an invitation to put money in. Testnet cards carry their own TESTNET marker instead, and
+ * this sentence would be false on them.
+ */
+export const MAINNET_TRIAL_LINE = 'Participated in the mainnet trial of Spield.';
+const isMainnetTrial = (): boolean => NETWORK.name === 'PUBLIC';
+
+/** The text a card's post goes out with: the card's own words, plus the trial line on mainnet. */
+export const sharePostText = (card: ShareCard): string =>
+  isMainnetTrial() ? `${card.text} ${MAINNET_TRIAL_LINE}` : card.text;

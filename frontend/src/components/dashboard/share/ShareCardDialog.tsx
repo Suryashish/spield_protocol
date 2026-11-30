@@ -8,6 +8,7 @@ import {
   SHARE_FORMATS,
   renderShareCard,
   shareFileName,
+  sharePostText,
   xIntentUrl,
   type ShareCard,
   type ShareFormat,
@@ -98,7 +99,7 @@ const ShareCardDialog = ({ card, onClose }: { card: ShareCard | null; onClose: (
   const onShare = async () => {
     if (!file || !card) return;
     try {
-      await navigator.share({ files: [file], text: card.text });
+      await navigator.share({ files: [file], text: sharePostText(card) });
     } catch (err) {
       // Dismissing the sheet is a choice, not a failure.
       if ((err as DOMException | undefined)?.name !== 'AbortError') {
