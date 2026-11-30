@@ -1,13 +1,14 @@
 # Spield: Mainnet Contract Addresses
 
 **The canonical record of what Spield has on Stellar mainnet (Public network).** Last updated
-2026-11-28.
+2026-12-01.
 
 | | Series | Deployed | Matures (UTC) | Status |
 |---|---|---|---|---|
-| [**§1**](#1-live-series-launched-2026-11-27) | **Blend USDC Series 3** (30 days) | 2026-11-27 | 2026-12-27 17:41 | 🟢 **Live** |
-| [**§1**](#1-live-series-launched-2026-11-27) | **USTRY Series 1** (30 days) | 2026-11-27 | 2026-12-27 17:49 | 🟢 **Live** |
-| [**§1**](#1-live-series-launched-2026-11-27) | **USTRY Series 2** (60 days) | 2026-11-27 | 2027-01-26 17:51 | 🟢 **Live** |
+| [**§1**](#1-live-series) | **Blend USDC Series 4** (60 days) | 2026-11-30 | 2027-01-29 18:20 | 🟢 **Live** |
+| [**§1**](#1-live-series) | **Blend USDC Series 3** (30 days) | 2026-11-27 | 2026-12-27 17:41 | 🟢 **Live** |
+| [**§1**](#1-live-series) | **USTRY Series 1** (30 days) | 2026-11-27 | 2026-12-27 17:49 | 🟢 **Live** |
+| [**§1**](#1-live-series) | **USTRY Series 2** (60 days) | 2026-11-27 | 2027-01-26 17:51 | 🟢 **Live** |
 | [§2](#2-blend-series-2-matured) | Blend USDC Series 2 (15 days) | 2026-10-11 | 2026-10-26 23:12 | ⚪ Matured: exits only |
 | [§3](#3-v2-blend-series-1-matured) | Blend USDC Series 1 (30 days) | 2026-09-01 | 2026-09-30 23:09 | ⚪ Matured: exits only |
 | [§4](#4-v1--the-original-wrapper-stack-retired) | v1 wrapper stack | 2026-06-08 | n/a | ⚪ Retired, never seeded |
@@ -21,13 +22,47 @@
 
 ---
 
-# 1. Live series (launched 2026-11-27)
+# 1. Live series
+
+Blend Series 3 and both USTRY series launched on 2026-11-27; Blend Series 4 launched on 2026-11-30.
 
 Every contract below answers `admin()` with the 2-of-3 multisig
 `GDJ66WMVVH6MWBL4KORY2HOXWLY4UGFCMP64RC474LUJPQCPQUC4RUFL`, with no handover pending (read back
-2026-11-28). The deploy key `spield_deployer` holds no admin role on them; it is the treasury and
-the seeding LP. A real buy-and-sell-back was run on each pool on 2026-11-28 and each returned to its
-opening rate.
+2026-11-28 for the first three series and 2026-12-01 for Blend Series 4). The deploy key
+`spield_deployer` holds no admin role on them; it is the treasury and the seeding LP. A real
+buy-and-sell-back was run on the Blend Series 3 and both USTRY pools on 2026-11-28, and each
+returned to its opening rate.
+
+## Blend USDC Series 4
+
+Deployed 2026-11-30 with [`scripts/deploy_mainnet.sh`](scripts/deploy_mainnet.sh) from the same
+pinned Series 2 WASMs as Series 3 (no upload). State file:
+[`scripts/deploy_mainnet_series4.state`](scripts/deploy_mainnet_series4.state). Admin handover by `scripts/rotate_admins.sh` on 2026-11-30
+(27 checks passed, 0 failed). This is the app's default Blend series.
+
+| Contract | Address |
+| --- | --- |
+| SR | [`CC6JYHXTKPH6K4NO2RG7DDQHGHJ5HTNXUFGA2X2T6SI5T3F5ABKJHEIO`](https://stellar.expert/explorer/public/contract/CC6JYHXTKPH6K4NO2RG7DDQHGHJ5HTNXUFGA2X2T6SI5T3F5ABKJHEIO) |
+| Strategy (Blend adapter) | [`CDRUNTUZS6X3DZDPSQAMQNNMW3WN3ITPDCMMT2645YRZYUI6AC2PWRE6`](https://stellar.expert/explorer/public/contract/CDRUNTUZS6X3DZDPSQAMQNNMW3WN3ITPDCMMT2645YRZYUI6AC2PWRE6) |
+| Yield engine (also the YT token) | [`CAL4EGYMVJ45ODTTFQIGGLAMFQ5OF6YLCNKOKMEGHC5N7KWR6AGDBMTK`](https://stellar.expert/explorer/public/contract/CAL4EGYMVJ45ODTTFQIGGLAMFQ5OF6YLCNKOKMEGHC5N7KWR6AGDBMTK) |
+| PT/SR market | [`CD5PCNVOWJPXHDCCV5EG2YUUMGQW5QCQNASHPX5SVUPJJ6GQNVKCW3P2`](https://stellar.expert/explorer/public/contract/CD5PCNVOWJPXHDCCV5EG2YUUMGQW5QCQNASHPX5SVUPJJ6GQNVKCW3P2) |
+| Fixed-rate vault | [`CBJJJMYDUXH7V6CNJ5VDNSCZO4TLCRDKLRKAZMKC4YOCZZU47NARVCQU`](https://stellar.expert/explorer/public/contract/CBJJJMYDUXH7V6CNJ5VDNSCZO4TLCRDKLRKAZMKC4YOCZZU47NARVCQU) |
+| SR router | [`CDGSRLSAA4LB4HG4OZCGRBJW6MC3MNJTFVTXL7TTFWM67CAXR2OSVT43`](https://stellar.expert/explorer/public/contract/CDGSRLSAA4LB4HG4OZCGRBJW6MC3MNJTFVTXL7TTFWM67CAXR2OSVT43) |
+| PT SAC | [`CCQPF4AKZOEFMN373OLZNRMQFOBTFSNMLU2KVU5BTMGDONGSEGQUYOJP`](https://stellar.expert/explorer/public/contract/CCQPF4AKZOEFMN373OLZNRMQFOBTFSNMLU2KVU5BTMGDONGSEGQUYOJP) |
+| PT classic asset | `SPLDPT4:GD5JEQX3M54O6ASPXXJ5W5T6ER3LBWTDXVNWJGYKP2PUBIKZ3JGZTDY6` (issuer locked, master weight 0, checked on Horizon 2026-12-01) |
+
+| Parameter | Value |
+| --- | --- |
+| Expiry | `1801246835` (2027-01-29 18:20:35 UTC) |
+| SR deposit cap | `500000000` (50 USDC across the series) |
+| Vault rate / ceiling | 300 bps / 2000 bps; coupon seed 0.3 USDC. Rate gate: Blend supply APR measured 6.452%, maximum safe rate 319 bps, 300 bps passed |
+| Market | opened at 3.00%; seeded 1 PT + 0.86 SR (2 USDC wrapped, half stripped); fee root 0.25%/yr; treasury share 20% |
+| Yield fee | 500 bps |
+| Code (sha256, pinned in `pinned-wasm/mainnet-series2-2026-10-11/`) | same six codes as Series 3: sr `390e8e45…`, strategy `99eb4b70…`, yield `f721fdbd…`, srmarket `9d7954af…`, srvault `d4ae1d4f…`, srrouter `61b9fa13…` |
+
+Series 4 matures after **2027-01-09**, the date its shared codes drop under 30 days of life (see
+the note under Series 3). Extend the six code entries before then, or the first call into each
+contract after that date pays a one-off code renewal.
 
 ## Blend USDC Series 3
 
@@ -54,8 +89,10 @@ WASMs (no upload). State file: [`scripts/deploy_mainnet_series3.state`](scripts/
 | Yield fee | 500 bps |
 | Code (sha256, pinned in `pinned-wasm/mainnet-series2-2026-10-11/`) | sr `390e8e45…`, strategy `99eb4b70…`, yield `f721fdbd…`, srmarket `9d7954af…`, srvault `d4ae1d4f…`, srrouter `61b9fa13…` |
 
-These six codes are shared with Series 2. Their ledger entries drop under 30 days of life on
-**2027-01-09**; Series 3 and its exits are planned to finish before then.
+These six codes are shared with Series 2 and Series 4. Their ledger entries drop under 30 days of
+life on **2027-01-09** and archive on **2027-02-08** unless extended. Series 3 and its exits are
+planned to finish before 2027-01-09; Series 4 (matures 2027-01-29) runs past it, so the codes
+need extending before then.
 
 ## USTRY Series 1 and 2
 
@@ -106,8 +143,8 @@ Deployed 2026-10-11, matured **2026-10-26 23:12 UTC** (`1793056349`). Exits only
 | SR router | `CASPAY3DKWQQSZORJVEF44576OK3DODYOZQ74R4NLZT2YTVBNTO7RQNW` |
 | PT SAC / asset | `CALAMDCCXSBWPJWOKUH6CHVVQMBPLJBUU4GVPETHY2FLNZGXFI2FNYUB` / `SPLDPT:GBBRKYFRHSDUQ3YQRIFR42GZ4OKFMVKCZN7JYFPESVNSRU3WEE4JPI7Q` |
 
-Its codes are the ones Series 3 reuses, so holders should exit before **2027-01-09**, when the next
-call into them starts paying a code renewal.
+Its codes are the ones Series 3 and 4 reuse, so holders should exit before **2027-01-09**, when the
+next call into them starts paying a code renewal (unless the codes are extended first for Series 4).
 
 ---
 
@@ -234,22 +271,22 @@ done
 
 ## Frontend env block
 
-**Updated 2026-11-28: do not set these in production.** The app reads every series from
+**Updated 2026-12-01: do not set these in production.** The app reads every series from
 `frontend/src/lib/series.ts`, and the `VITE_SR*` overrides apply to whichever Blend series is the
-default (today Series 3). The production build sets none of them. If you ever need to override a
-build, this is the block for the current default, **Series 3**; the Series 1 values that used to sit
-here would silently point Series 3 at matured contracts:
+default (today Series 4). The production build sets none of them. If you ever need to override a
+build, this is the block for the current default, **Series 4**; older values left here would
+silently point Series 4 at another series' contracts:
 
 ```
 VITE_NETWORK=mainnet
-VITE_SR=CDAYFUITKOEVBHBRFOVEVFARYBNW3DRUS2WVKUD25ATQ4MZKNBFMEUTD
-VITE_SR_STRATEGY=CA5O6ZTY4DN5FSQ3HOZCTHSS35DU3NTVJIGNTGIGQXR5ZZ2ZWTX2IORP
-VITE_SR_YIELD=CD3KTKCMQ6OZ6H7T66TDUGCFJZJQMPQFB7ESZGX6ULJONXDFOGUXF2ZR
-VITE_SR_MARKET=CCPZ64XUKZ43PE2ZYKZTNU6C22NTOYAXEG5C2X277LOXNUAX4MNJO4HM
-VITE_SR_VAULT=CDIBJVASMQJJG6QE4FZO6GWPKRQPYIXCA2MBTBLW6OS7EC5DXNMWVGED
-VITE_SR_ROUTER=CCQKAYTRIKB6FUI5FLVZZ3SD3ZNFNSWUKLGL2YVODJPOSS2KJFG5XGPJ
-VITE_SR_PT=CDYL4VN6ZCBOTAOZV4IV2ZMNADY4RKKRCIIVSLS56SWU4Y5Q6RY6Q23P
-VITE_SR_PT_ASSET=SPLDPT3:GDGTA5KJEWWLI6DR746WOMMCL7L76F5AAKFYG5YIYQ7VPY5WOB4CIOL2
+VITE_SR=CC6JYHXTKPH6K4NO2RG7DDQHGHJ5HTNXUFGA2X2T6SI5T3F5ABKJHEIO
+VITE_SR_STRATEGY=CDRUNTUZS6X3DZDPSQAMQNNMW3WN3ITPDCMMT2645YRZYUI6AC2PWRE6
+VITE_SR_YIELD=CAL4EGYMVJ45ODTTFQIGGLAMFQ5OF6YLCNKOKMEGHC5N7KWR6AGDBMTK
+VITE_SR_MARKET=CD5PCNVOWJPXHDCCV5EG2YUUMGQW5QCQNASHPX5SVUPJJ6GQNVKCW3P2
+VITE_SR_VAULT=CBJJJMYDUXH7V6CNJ5VDNSCZO4TLCRDKLRKAZMKC4YOCZZU47NARVCQU
+VITE_SR_ROUTER=CDGSRLSAA4LB4HG4OZCGRBJW6MC3MNJTFVTXL7TTFWM67CAXR2OSVT43
+VITE_SR_PT=CCQPF4AKZOEFMN373OLZNRMQFOBTFSNMLU2KVU5BTMGDONGSEGQUYOJP
+VITE_SR_PT_ASSET=SPLDPT4:GD5JEQX3M54O6ASPXXJ5W5T6ER3LBWTDXVNWJGYKP2PUBIKZ3JGZTDY6
 VITE_SR_USDC=CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75
 ```
 
