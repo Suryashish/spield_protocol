@@ -149,6 +149,30 @@ export const ALL_SERIES: SeriesConfig[] = [
   // ── Mainnet Series ────────────────────────────────────────────────────────
   {
     source: 'blend',
+    id: 'mainnet-series-4',
+    name: 'Series 4',
+    durationLabel: '60 Days',
+    network: 'mainnet',
+    expiry: 1801246835, // 2027-01-29 18:20:35 UTC
+    maturityDate: 'Jan 29, 2027',
+    fixedAprPct: 3.0,
+    depositCapUsdc: 50,
+    ptCode: 'SPLDPT4',
+    description: '60-day mainnet series backed by Blend FixedV2 and Circle USDC. Matures Jan 29, 2027; PT and vault receipts redeem at par after maturity.',
+    contracts: {
+      sr: 'CC6JYHXTKPH6K4NO2RG7DDQHGHJ5HTNXUFGA2X2T6SI5T3F5ABKJHEIO',
+      strategy: 'CDRUNTUZS6X3DZDPSQAMQNNMW3WN3ITPDCMMT2645YRZYUI6AC2PWRE6',
+      yieldEngine: 'CAL4EGYMVJ45ODTTFQIGGLAMFQ5OF6YLCNKOKMEGHC5N7KWR6AGDBMTK',
+      market: 'CD5PCNVOWJPXHDCCV5EG2YUUMGQW5QCQNASHPX5SVUPJJ6GQNVKCW3P2',
+      vault: 'CBJJJMYDUXH7V6CNJ5VDNSCZO4TLCRDKLRKAZMKC4YOCZZU47NARVCQU',
+      router: 'CDGSRLSAA4LB4HG4OZCGRBJW6MC3MNJTFVTXL7TTFWM67CAXR2OSVT43',
+      pt: 'CCQPF4AKZOEFMN373OLZNRMQFOBTFSNMLU2KVU5BTMGDONGSEGQUYOJP',
+      ptAsset: 'SPLDPT4:GD5JEQX3M54O6ASPXXJ5W5T6ER3LBWTDXVNWJGYKP2PUBIKZ3JGZTDY6',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+  },
+  {
+    source: 'blend',
     id: 'mainnet-series-3',
     name: 'Series 3',
     durationLabel: '30 Days',
