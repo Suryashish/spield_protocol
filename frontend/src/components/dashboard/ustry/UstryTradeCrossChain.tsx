@@ -25,6 +25,7 @@ import { receiveReadiness, type ReceiveReadiness } from '@/lib/horizon';
 import type { SeriesConfig } from '@/lib/series';
 import { addr, readContract } from '@/lib/soroban';
 import { shortenAddress } from '@/lib/stellar';
+import { ustryBuyPtCard, ustryBuyYtCard } from '@/lib/shareCard';
 import { units } from '@/lib/ustry';
 import {
   CONVERSION,
@@ -68,6 +69,7 @@ import AmountField from '../sections/AmountField';
 import { NetworkIcon } from '../sections/networkIcons';
 import { Disc, type PickerOption } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
+import type { UstryActivityItem } from './useUstryDashboard';
 import { tradeRoute } from '@/lib/ustry-route';
 import {
   crossIn,
@@ -299,6 +301,7 @@ export const UstryCrossChainBuy = ({
   factor,
   nowMs,
   onSettled,
+  onRecorded,
 }: {
   chainId: number;
   side: 'pt' | 'yt';
@@ -310,6 +313,8 @@ export const UstryCrossChainBuy = ({
   nowMs: number;
   /** Called once a journey stops or finishes, so the dashboard can re-read balances. */
   onSettled: () => void;
+  /** Called with the finished buy and its share card, so Activity can keep it (re-shareable). */
+  onRecorded?: (item: UstryActivityItem) => void;
 }) => {
   const src = useCctpSource(chainId);
   const stellar = useWallet();
@@ -553,7 +558,15 @@ export const UstryCrossChainBuy = ({
       setMessage(`${side === 'pt'
         ? 'PT bought. It is in your Stellar wallet and redeems for its USTRY at maturity.'
         : 'YT bought. It is in your Stellar wallet, collecting the NAV growth on its face.'}${left > 0n ? ` ${formatTokenUnits(left, 7, 4)} USTRY the buy did not need stays in your wallet.` : ''}`);
-      toast.update(toastId, { kind: 'success', title: `${word} bought`, message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined });
+      // USDC sent from the source chain, in 7-decimal units. What was bought is the journey's own
+      // figure; the reviewed quote only stands in when the journey did not record one.
+      const paid = toStellarUnits(cf.sendUnits);
+      const got = j.outUnits ? BigInt(j.outUnits) : cf.payout;
+      const card = side === 'pt'
+        ? ustryBuyPtCard({ paid, paidUnit: 'USDC', pt: got, expiry: series.expiry })
+        : ustryBuyYtCard({ paid, paidUnit: 'USDC', yt: got, expiry: series.expiry });
+      toast.update(toastId, { kind: 'success', title: `${word} bought`, message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined, share: card });
+      if (j.depositHash) onRecorded?.({ hash: j.depositHash, label: `${word} bought from ${j.sourceChainName}`, time: Date.now(), card });
     } else if (j?.stage === 'kept') {
       const held = ustryHeldAs(j) === 'ustry' ? 'USTRY' : 'USDC';
       setFailed(true);

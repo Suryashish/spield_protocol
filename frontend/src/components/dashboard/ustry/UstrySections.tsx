@@ -32,8 +32,10 @@ import {
   Wallet,
   Wallet2,
   ExternalLink,
+  Share2,
   type LucideIcon,
 } from 'lucide-react';
+import { useShareCard } from '@/context/ShareCardContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -44,6 +46,7 @@ import StatTile from '../sections/StatTile';
 import { cn } from '@/lib/utils';
 import { explorerContract, explorerTx } from '@/lib/config';
 import { FACTOR_SCALE, quantity, units } from '@/lib/ustry';
+import { ustryClaimCard } from '@/lib/shareCard';
 import { checkRecipient } from '@/lib/ustry-transfer';
 import { CONVERSION } from '@/lib/ustry-conversion';
 import type { UstryDashboardModel } from './useUstryDashboard';
@@ -889,7 +892,10 @@ export function UstryYield({ model: m }: Props) {
             onClick={() =>
               !m.address
                 ? m.openWalletPicker()
-                : void m.transact('Claim USTRY yield', 'claim_yield')
+                : void m.transact('Claim USTRY yield', 'claim_yield', undefined, 0n, () =>
+                    // The entitlement shown on this page when the user clicked (not a balance delta).
+                    ustryClaimCard({ amount: m.claimable, yt: m.data?.holding.yt }),
+                  )
             }
           >
             {!m.address ? (
@@ -1137,6 +1143,7 @@ export function UstrySolvency({ model: m }: Props) {
   );
 }
 export function UstryActivity({ model: m }: Props) {
+  const { share } = useShareCard();
   return (
     <Card className="gap-0 overflow-hidden rounded-xl py-0">
       <div className="flex items-center justify-between border-b border-border px-5 py-4">
@@ -1165,15 +1172,31 @@ export function UstryActivity({ model: m }: Props) {
                   </p>
                 </div>
               </div>
-              <a
-                href={explorerTx(a.hash)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-muted-foreground transition-colors hover:text-foreground"
-                title="View on explorer"
-              >
-                <ExternalLink size={13} />
-              </a>
+              <div className="flex shrink-0 items-center gap-3">
+                {/* Reserve the share slot so the explorer links stay aligned on every row. */}
+                <span className="grid size-[13px] place-items-center">
+                  {a.card && (
+                    <button
+                      type="button"
+                      onClick={() => a.card && share(a.card)}
+                      className="text-muted-foreground transition-colors hover:text-foreground"
+                      title="Share this"
+                      aria-label="Share this"
+                    >
+                      <Share2 size={13} />
+                    </button>
+                  )}
+                </span>
+                <a
+                  href={explorerTx(a.hash)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-muted-foreground transition-colors hover:text-foreground"
+                  title="View on explorer"
+                >
+                  <ExternalLink size={13} />
+                </a>
+              </div>
             </div>
           ))}
         </div>

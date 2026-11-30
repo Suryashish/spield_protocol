@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import AmountField from '../sections/AmountField';
+import { ustrySplitCard } from '@/lib/shareCard';
 import { faceFor, minFaceFor, quantity, units } from '@/lib/ustry';
 import type { UstryDashboardModel } from './useUstryDashboard';
 
@@ -46,7 +47,16 @@ export default function UstrySplit({ model: m }: { model: UstryDashboardModel })
   async function submit() {
     if (!m.address || disabled) return;
     setError('');
-    const ok = await m.transact('Split sUSTRY into PT + YT', 'split', entered, minimum);
+    // PT and YT are the face the preview showed (never below `minimum`, which the contract enforces).
+    const ok = await m.transact('Split sUSTRY into PT + YT', 'split', entered, minimum, () =>
+      ustrySplitCard({
+        amount: entered,
+        paidUnit: 'sUSTRY',
+        pt: face,
+        yt: face,
+        maturity: m.activeSeries.expiry,
+      }),
+    );
     if (ok) setAmount('');
     else setError('The split did not go through. Your sUSTRY is unchanged.');
   }

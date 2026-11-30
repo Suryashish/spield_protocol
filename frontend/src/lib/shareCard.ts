@@ -36,6 +36,11 @@ export type ShareCard = {
   stats: { label: string; value: string }[];
   /** Prefilled text for the post the image goes out with. */
   text: string;
+  /**
+   * Where the yield comes from, set small on the card (e.g. "Etherfuse USTRY"). Optional: the Blend
+   * cards say it in their line instead, and a card without one renders exactly as before.
+   */
+  venue?: string;
 };
 
 export type ShareFormat = 'wide' | 'square' | 'story';
@@ -264,6 +269,191 @@ export const redeemParCard = (r: { pt: bigint }): ShareCard => ({
   ],
   text: `Redeemed ${amt(r.pt)} PT at par with ${HANDLE} on Stellar. Fixed means fixed.`,
 });
+
+// ─────────────────────────────── USTRY series ───────────────────────────────
+//
+// A Treasury series is not a Blend series with a different logo, and its cards must not borrow
+// Blend's promises. Three facts drive every line below (docs: how-it-works/treasury-series):
+//
+//   1. Amounts are USTRY tokens, not dollars. Every figure carries a USTRY, sUSTRY, PT or YT unit.
+//   2. PT is a $1-face claim PAID IN USTRY. Its dollar value depends on NAV at maturity, so a USTRY
+//      card never says "fixed", "redeems 1:1" or "USDC" about PT.
+//   3. Yield is NAV growth of tokenized US Treasuries, not a lending rate.
+//
+// `paidUnit` is what actually left the wallet: USTRY on the Stellar-native path, USDC when the app
+// swapped into USTRY first (Markets) or the user came in cross-chain.
+
+const USTRY_VENUE = 'Etherfuse USTRY';
+export type UstryUnit = 'USTRY' | 'USDC';
+
+/** sUSTRY receipt: USTRY (or USDC swapped into USTRY) parked unsplit. */
+export const ustryDepositCard = (r: {
+  amount: bigint;
+  paidUnit: UstryUnit;
+  /** sUSTRY received, when known. Omit rather than estimate. */
+  receipts?: bigint;
+  at?: number;
+}): ShareCard => ({
+  tone: 'usdc',
+  eyebrow: 'Holding US Treasuries',
+  figure: amt(r.amount),
+  unit: r.paidUnit,
+  line: 'Tokenized US Treasuries, held on Stellar as sUSTRY.',
+  stats: [
+    ...(r.receipts && r.receipts > 0n
+      ? [{ label: 'Received', value: `${amt(r.receipts)} sUSTRY` }]
+      : []),
+    { label: 'Backed by', value: 'US T-bills' },
+    { label: 'Since', value: day(r.at ?? Date.now() / 1000) },
+  ],
+  text: `Holding tokenized US Treasuries on Stellar: ${amt(r.amount)} ${r.paidUnit} into sUSTRY with ${HANDLE}.`,
+  venue: USTRY_VENUE,
+});
+
+/** sUSTRY or USTRY split into PT + YT. `pt` is PT received (dollar face); `yt` is YT received. */
+export const ustrySplitCard = (r: {
+  amount: bigint;
+  paidUnit: UstryUnit | 'sUSTRY';
+  pt?: bigint;
+  yt?: bigint;
+  maturity: number | null;
+}): ShareCard => ({
+  tone: 'usdc',
+  eyebrow: 'Treasury split',
+  figure: amt(r.amount),
+  unit: r.paidUnit,
+  line: 'One Treasury position, two instruments.',
+  stats: [
+    ...(r.pt && r.pt > 0n ? [{ label: 'Principal token', value: `${amt(r.pt)} PT` }] : []),
+    ...(r.yt && r.yt > 0n ? [{ label: 'Yield token', value: `${amt(r.yt)} YT` }] : []),
+    ...(r.maturity ? [{ label: 'Matures', value: day(r.maturity) }] : []),
+  ].slice(0, 3),
+  text: `Split ${amt(r.amount)} ${r.paidUnit} of tokenized US Treasuries into principal and yield tokens with ${HANDLE} on Stellar.`,
+  venue: USTRY_VENUE,
+});
+
+/** Markets: PT-USTRY bought. PT is a dollar of face paid in USTRY, so no "fixed" claim. */
+export const ustryBuyPtCard = (r: {
+  paid: bigint;
+  paidUnit: UstryUnit;
+  pt: bigint;
+  expiry: number;
+}): ShareCard => ({
+  tone: 'brand',
+  eyebrow: 'Treasury principal bought',
+  figure: amt(r.pt),
+  unit: 'PT',
+  line: 'A dollar of face per PT, paid out in USTRY at maturity.',
+  stats: [
+    { label: 'Paid', value: `${amt(r.paid)} ${r.paidUnit}` },
+    { label: 'Face value', value: `$${amt(r.pt)}` },
+    { label: 'Matures', value: day(r.expiry) },
+  ],
+  text: `Bought ${amt(r.pt)} PT ($${amt(r.pt)} face, paid in USTRY) for ${amt(r.paid)} ${r.paidUnit}, maturing ${day(r.expiry)}, with ${HANDLE} on Stellar.`,
+  venue: USTRY_VENUE,
+});
+
+/** Markets: YT-USTRY bought: exposure to the USTRY that NAV growth frees up. */
+export const ustryBuyYtCard = (r: {
+  paid: bigint;
+  paidUnit: UstryUnit;
+  yt: bigint;
+  expiry: number;
+}): ShareCard => ({
+  tone: 'ember',
+  eyebrow: 'Long Treasury yield',
+  figure: amt(r.yt),
+  unit: 'YT',
+  line: 'Earning the USTRY that Treasury NAV growth frees up.',
+  stats: [
+    { label: 'Paid', value: `${amt(r.paid)} ${r.paidUnit}` },
+    { label: 'Yield on', value: `${amt(r.yt)} YT` },
+    { label: 'Until', value: day(r.expiry) },
+  ],
+  text: `Long US Treasury yield on Stellar: ${amt(r.yt)} YT for ${amt(r.paid)} ${r.paidUnit}, until ${day(r.expiry)}, with ${HANDLE}.`,
+  venue: USTRY_VENUE,
+});
+
+/** Yield: accrued YT-USTRY yield claimed, paid in USTRY. */
+export const ustryClaimCard = (r: { amount: bigint; yt?: bigint; at?: number }): ShareCard => ({
+  tone: 'ember',
+  eyebrow: 'Treasury yield claimed',
+  figure: `+${amt(r.amount)}`,
+  unit: 'USTRY',
+  line: 'Yield from tokenized US Treasuries, paid on Stellar.',
+  stats: [
+    ...(r.yt && r.yt > 0n ? [{ label: 'Earned on', value: `${amt(r.yt)} YT` }] : []),
+    { label: 'Claimed', value: day(r.at ?? Date.now() / 1000) },
+  ],
+  text: `Claimed ${amt(r.amount)} USTRY of US Treasury yield with ${HANDLE} on Stellar.`,
+  venue: USTRY_VENUE,
+});
+
+/**
+ * Liquidity: PT + USTRY added to the PT/USTRY market. The legs are different units, so the
+ * headline is the USTRY (or USDC) side and the PT side sits beside it rather than being summed in.
+ */
+export const ustryAddLiquidityCard = (r: {
+  pt: bigint;
+  ustry: bigint;
+  paidUnit?: UstryUnit;
+  maturity: number | null;
+}): ShareCard => {
+  const unit = r.paidUnit ?? 'USTRY';
+  return {
+    tone: 'usdc',
+    eyebrow: 'Liquidity provided',
+    figure: amt(r.ustry),
+    unit,
+    line: 'Making the market for Treasury principal.',
+    stats: [
+      ...(r.pt > 0n ? [{ label: 'PT side', value: `${amt(r.pt)} PT` }] : []),
+      // The pool's other leg is USTRY. USDC from another chain was swapped into it, so it is what
+      // the user put in, not a side of the pool.
+      { label: unit === 'USDC' ? 'Put in' : 'USTRY side', value: `${amt(r.ustry)} ${unit}` },
+      ...(r.maturity ? [{ label: 'Matures', value: day(r.maturity) }] : []),
+    ],
+    text: `Providing liquidity to the US Treasury principal market on Stellar with ${HANDLE}.`,
+    venue: USTRY_VENUE,
+  };
+};
+
+/** After maturity: PT-USTRY redeemed for its USTRY allocation. */
+export const ustryRedeemCard = (r: { pt: bigint; ustry?: bigint }): ShareCard => {
+  const known = !!r.ustry && r.ustry > 0n;
+  return {
+    tone: 'brand',
+    eyebrow: 'Redeemed at maturity',
+    figure: amt(known ? (r.ustry as bigint) : r.pt),
+    unit: known ? 'USTRY' : 'PT',
+    line: 'Treasury principal paid out in USTRY at maturity.',
+    stats: [
+      { label: 'Redeemed', value: `${amt(r.pt)} PT` },
+      ...(known ? [{ label: 'Received', value: `${amt(r.ustry as bigint)} USTRY` }] : []),
+    ],
+    text: `Redeemed ${amt(r.pt)} PT of US Treasury principal at maturity with ${HANDLE} on Stellar.`,
+    venue: USTRY_VENUE,
+  };
+};
+
+/** Is `v` a ShareCard as stored on this device? Guards what `localStorage` hands back. */
+export const isShareCard = (v: unknown): v is ShareCard => {
+  const c = v as Partial<ShareCard> | null;
+  return (
+    !!c &&
+    (c.tone === 'brand' || c.tone === 'ember' || c.tone === 'usdc') &&
+    typeof c.eyebrow === 'string' &&
+    typeof c.figure === 'string' &&
+    typeof c.line === 'string' &&
+    typeof c.text === 'string' &&
+    Array.isArray(c.stats) &&
+    c.stats.length <= 3 &&
+    c.stats.every((x) => typeof x?.label === 'string' && typeof x?.value === 'string') &&
+    (c.unit === undefined || typeof c.unit === 'string') &&
+    (c.flourish === undefined || typeof c.flourish === 'string') &&
+    (c.venue === undefined || typeof c.venue === 'string')
+  );
+};
 
 // ──────────────────────────────── the renderer ────────────────────────────────
 
@@ -639,7 +829,40 @@ const paint = (
   const eyebrowSize = Math.round(L.lineSize * 0.64);
   ctx.font = `500 ${eyebrowSize}px ${t.mono}`;
   ctx.fillStyle = ink(0.68);
-  put(ctx, card.eyebrow.toUpperCase(), x0 + 20, L.eyebrowY + 1, eyebrowSize * 0.16);
+  const eyebrowText = card.eyebrow.toUpperCase();
+  const eyebrowTrack = eyebrowSize * 0.16;
+  put(ctx, eyebrowText, x0 + 20, L.eyebrowY + 1, eyebrowTrack);
+
+  // The venue rides the same row, after a hairline: where the yield comes from, said quietly. The
+  // row is a single line in every format, so nothing a long figure or a wrapped sentence does can
+  // reach it. It gives way before it crosses the type column: smaller first, then clipped with an
+  // ellipsis, then dropped, because a clipped venue is worse than none.
+  if (card.venue) {
+    const venueText = card.venue.toUpperCase();
+    const rowEnd = x0 + 20 + widthOf(ctx, eyebrowText, eyebrowTrack);
+    const gap = Math.round(eyebrowSize * 1.3);
+    const room = x0 + L.textW - (rowEnd + gap * 2 + 1);
+    let vSize = eyebrowSize;
+    const setVenue = () => {
+      ctx.font = `500 ${vSize}px ${t.mono}`;
+    };
+    setVenue();
+    while (vSize > Math.round(eyebrowSize * 0.8) && widthOf(ctx, venueText, vSize * 0.16) > room) {
+      vSize -= 1;
+      setVenue();
+    }
+    let shown = venueText;
+    while (shown.length > 6 && widthOf(ctx, shown, vSize * 0.16) > room) {
+      shown = `${shown.slice(0, -2).trimEnd()}…`;
+    }
+    if (widthOf(ctx, shown, vSize * 0.16) <= room) {
+      ctx.fillStyle = ink(0.2);
+      ctx.fillRect(Math.round(rowEnd + gap), L.eyebrowY - eyebrowSize * 0.55, 1, eyebrowSize * 1.1);
+      // Quieter than the eyebrow, but still readable when a wide card is shown at feed size.
+      ctx.fillStyle = ink(0.56);
+      put(ctx, shown, rowEnd + gap * 2 + 1, L.eyebrowY + 1, vSize * 0.16);
+    }
+  }
 
   // ── the figure, with its unit or its one serif word ──
   ctx.textBaseline = 'alphabetic';

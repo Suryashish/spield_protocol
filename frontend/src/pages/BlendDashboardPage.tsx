@@ -121,7 +121,7 @@ const ErrorBanner = () => {
         </Button>
       }
     >
-      Couldn&apos;t reach the network — showing the last data we have. {error}
+      Couldn&apos;t refresh from the network. {error}
     </Banner>
   );
 };

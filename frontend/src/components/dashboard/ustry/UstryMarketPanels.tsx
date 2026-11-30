@@ -14,6 +14,7 @@ import EmptyState from '../sections/EmptyState';
 import StatTile from '../sections/StatTile';
 import { cn } from '@/lib/utils';
 import { quantity, units } from '@/lib/ustry';
+import { ustryAddLiquidityCard } from '@/lib/shareCard';
 import {
   DEFAULT_SLIPPAGE_BPS,
   firstDepositInBand,
@@ -161,6 +162,8 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
     const ok = await track('add', () =>
       m.run('Add liquidity', () =>
         writeAddLiquidity(m.activeSeries, wallet, ptIn, assetIn, empty ? 0n : minShares > 0n ? minShares : 1n),
+        // The two legs the pool takes: PT in, and USTRY at the pool ratio (USTRY on this path).
+        ustryAddLiquidityCard({ pt: ptIn, ustry: assetIn, paidUnit: 'USTRY', maturity: m.activeSeries.expiry }),
       ),
     );
     if (ok) {
@@ -242,6 +245,7 @@ export function UstryLiquidity({ model: m, market }: Props & { market: UstryMark
                       nowSecs={nowSecs}
                       blocked={blockedAdd}
                       onDone={refreshAll}
+                      onRecorded={m.record}
                       picker={<UstryPayWithPicker value={payWith} onChange={setPayWith} disabled={m.busy} />}
                     />
                   ) : (

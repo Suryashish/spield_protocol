@@ -10,6 +10,7 @@ import { useToast } from '@/context/ToastContext';
 import { formatTokenUnits, getCctpConfig } from '@/lib/cctp';
 import { NETWORK_KEY } from '@/lib/config';
 import { shortenAddress } from '@/lib/stellar';
+import { ustryAddLiquidityCard } from '@/lib/shareCard';
 import { cn } from '@/lib/utils';
 import { useCctpSource } from '@/lib/useCctpSource';
 import { addAssetTrustline, receiveReadiness, type ReceiveReadiness } from '@/lib/horizon';
@@ -60,6 +61,7 @@ import {
 import AmountField from '../sections/AmountField';
 import { NetworkIcon } from '../sections/networkIcons';
 import FundRoute, { type RouteProgress } from './FundRoute';
+import type { UstryActivityItem } from './useUstryDashboard';
 
 /**
  * The USTRY Liquidity panel's cross-chain halves, on the same engines as the Blend Liquidity panel
@@ -270,6 +272,7 @@ export const UstryCrossChainAddLiquidity = ({
   nowSecs,
   blocked: outerBlocked,
   onDone,
+  onRecorded,
 }: {
   chainId: number;
   picker: React.ReactNode;
@@ -286,6 +289,8 @@ export const UstryCrossChainAddLiquidity = ({
   /** Why the panel cannot add right now (paused, matured, frozen, loading), or null. */
   blocked: string | null;
   onDone: () => void;
+  /** Called with the finished add and its share card, so Activity can keep it (re-shareable). */
+  onRecorded?: (item: UstryActivityItem) => void;
 }) => {
   const src = useCctpSource(chainId);
   const stellar = useWallet();
@@ -505,7 +510,16 @@ export const UstryCrossChainAddLiquidity = ({
     onDone();
     if (j?.stage === 'complete') {
       setMessage('Liquidity added. It earns the pool’s swap fees; see it under Your LP Shares.');
-      toast.update(toastId, { kind: 'success', title: 'Liquidity added', message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined });
+      // USDC sent from the source chain, in 7-decimal units, beside the PT paired with it (the
+      // journey's own figure, else the reviewed one).
+      const card = ustryAddLiquidityCard({
+        pt: j.lpPtUnits ? BigInt(j.lpPtUnits) : cf.lpPt,
+        ustry: toStellarUnits(cf.sendUnits),
+        paidUnit: 'USDC',
+        maturity: series.expiry,
+      });
+      toast.update(toastId, { kind: 'success', title: 'Liquidity added', message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined, share: card });
+      if (j.depositHash) onRecorded?.({ hash: j.depositHash, label: `Liquidity added from ${j.sourceChainName}`, time: Date.now(), card });
     } else if (j?.stage === 'kept') {
       setFailed(true);
       setMessage('The pool closed before the liquidity could be added. Your USTRY stays in your Stellar wallet.');

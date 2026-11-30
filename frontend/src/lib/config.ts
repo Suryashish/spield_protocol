@@ -146,7 +146,16 @@ const PROFILES: Record<NetworkKey, NetworkProfile> = {
     rpcUrl: 'https://mainnet.sorobanrpc.com',
     horizonUrl: 'https://horizon.stellar.org',
     explorer: 'https://stellar.expert/explorer/public',
-    fallbackRpcUrls: [],
+    // Keyless public endpoints, tried after the primary and any VITE_RPC_URL_FALLBACK. Measured
+    // 2026-11-30 with one dashboard refresh (43 reads) fired three times back to back: the primary
+    // throttles the third (about 55 requests per 10 s, then 429 with Retry-After up to 9 s), Ankr
+    // answered all of them, gateway.fm about three refreshes per window. Both send
+    // `access-control-allow-origin: *`. Without these, a throttled primary had only the
+    // QuickNode fallback behind it, and when that endpoint died every read failed.
+    fallbackRpcUrls: [
+      'https://rpc.ankr.com/stellar_soroban',
+      'https://soroban-rpc.mainnet.stellar.gateway.fm',
+    ],
     // Live MAINNET deployment (2026-06-08 vs the real Blend FixedV2 pool + Circle USDC).
     // See contract/spield/MAINNETCONTRACTADDRESSES.md.
     contracts: {
@@ -310,7 +319,13 @@ export const RPC_URLS: readonly string[] = [
  * RPC endpoints for **writes**, in preference order — the dedicated endpoint first.
  */
 export const RPC_WRITE_URLS: readonly string[] = [
-  ...new Set([...RPC_URLS.slice(1), ...RPC_URLS]),
+  // Dedicated (env) endpoints, then the primary, then the public load-balanced fallbacks last:
+  // a write's send and its status polls should land on the same backend wherever possible.
+  ...new Set([
+    ...RPC_URLS.filter((u) => u !== NETWORK.rpcUrl && !profile.fallbackRpcUrls.includes(u)),
+    NETWORK.rpcUrl,
+    ...RPC_URLS,
+  ]),
 ];
 
 /**

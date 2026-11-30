@@ -12,6 +12,7 @@ import { useToast } from '@/context/ToastContext';
 import { formatTokenUnits, getCctpConfig, parseUsdcUnits, type CctpSource } from '@/lib/cctp';
 import { NETWORK_KEY } from '@/lib/config';
 import { shortenAddress } from '@/lib/stellar';
+import { ustryDepositCard, ustrySplitCard } from '@/lib/shareCard';
 import { cn } from '@/lib/utils';
 import { useCctpSource } from '@/lib/useCctpSource';
 import { receiveReadiness, type ReceiveReadiness } from '@/lib/horizon';
@@ -62,6 +63,7 @@ import AmountField from '../sections/AmountField';
 import { NetworkIcon } from '../sections/networkIcons';
 import { Disc } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
+import type { UstryActivityItem } from './useUstryDashboard';
 
 /**
  * The USTRY Deposit and SR Wrapper's cross-chain halves, on the same engines as Blend's
@@ -237,6 +239,7 @@ export const UstryCrossChainIn = ({
   product,
   picker,
   onSettled,
+  onRecorded,
   compact = false,
 }: {
   chainId: number;
@@ -244,6 +247,8 @@ export const UstryCrossChainIn = ({
   picker: React.ReactNode;
   /** Called after a journey stops (finished or paused), to refresh the dashboard's balances. */
   onSettled?: () => void;
+  /** Called with the finished deposit and its share card, so Activity can keep it (re-shareable). */
+  onRecorded?: (item: UstryActivityItem) => void;
   /** The wrapper's `compact` layout: the receive fields drop their hints, as the Stellar form's do. */
   compact?: boolean;
 }) => {
@@ -495,7 +500,16 @@ export const UstryCrossChainIn = ({
       const out = j.outUnits ? `${fmt7(BigInt(j.outUnits))} ` : '';
       setFailed(false);
       setMessage(mint ? `Minted ${out}PT + ${out}YT. They are in your Stellar wallet.` : `Wrapped into ${out}sUSTRY. It is in your Stellar wallet.`);
-      toast.update(toastId, { kind: 'success', title: mint ? 'PT + YT minted' : 'Wrapped into sUSTRY', message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined });
+      // USDC sent from the source chain, in 7-decimal units. What arrived is the journey's own
+      // figure; the reviewed quote only stands in when the journey did not record one.
+      const sent = toStellarUnits(cf.amountUnits);
+      const got = j.outUnits ? BigInt(j.outUnits) : cf.out;
+      const card = mint
+        ? ustrySplitCard({ amount: sent, paidUnit: 'USDC', pt: got, yt: got, maturity: cf.expiry })
+        : ustryDepositCard({ amount: sent, paidUnit: 'USDC', receipts: got });
+      const title = mint ? 'PT + YT minted' : 'Wrapped into sUSTRY';
+      toast.update(toastId, { kind: 'success', title, message: `With USDC from ${j.sourceChainName}.`, hash: j.depositHash ?? undefined, share: card });
+      if (j.depositHash) onRecorded?.({ hash: j.depositHash, label: `${title} from ${j.sourceChainName}`, time: Date.now(), card });
     } else if (j?.stage === 'kept') {
       setFailed(true);
       setMessage(`The series matured before the ${mint ? 'mint' : 'deposit'}, so nothing was ${mint ? 'minted' : 'wrapped'}. Your ${heldName} is in your Stellar wallet.`);
