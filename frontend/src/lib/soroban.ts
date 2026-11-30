@@ -35,14 +35,17 @@ const RPC_TIMEOUT_MS = 15_000;
 /** After this long on a fallback, try the primary again — a blip should not demote it forever. */
 const STICKY_MS = 5 * 60_000;
 
-const readPool = RPC_URLS.map((url) => new rpc.Server(url, { allowHttp: false }));
+const readPool: Pool = RPC_URLS.map((url) => ({ url, server: new rpc.Server(url, { allowHttp: false }) }));
 
 /**
  * A separate pool for writes, ordered by {@link RPC_WRITE_URLS} — dedicated endpoint first.
  * Kept separate (rather than reusing the read pool's sticky index) so a read failing over does not
  * drag the write path onto a load-balanced endpoint, which is the one thing writes cannot tolerate.
  */
-const writePool = RPC_WRITE_URLS.map((url) => new rpc.Server(url, { allowHttp: false }));
+const writePool: Pool = RPC_WRITE_URLS.map((url) => ({
+  url,
+  server: new rpc.Server(url, { allowHttp: false }),
+}));
 
 let activeIdx = 0;
 let activeSince = 0;
@@ -198,49 +201,101 @@ const release = () => {
 /** Randomise a backoff by up to 50%, so a throttled burst does not retry in lockstep. */
 const jitter = (ms: number) => ms + Math.floor(Math.random() * ms * 0.5);
 
+/**
+ * Per-endpoint cooldown, shared by the read and write pools (keyed by URL).
+ *
+ * Why this exists: the public mainnet RPC allows about 55 requests per 10 s, then answers 429 with
+ * `Retry-After` of up to 9 s. Retrying a throttled endpoint after 250 ms, as this used to, spends
+ * every retry inside that window, and six queued calls each did it independently, so one throttle
+ * turned into a whole refresh of failed reads ("Some wallet data failed to load"). Now the first
+ * 429 benches the endpoint for the whole window, and every call behind it goes straight to the
+ * next healthy endpoint instead of discovering the throttle again for itself.
+ */
+type Health = { coolUntil: number; fails: number };
+const health = new Map<string, Health>();
+
+/** How long a 429 benches an endpoint when we cannot read `Retry-After` (browsers hide it cross-origin). */
+const THROTTLE_COOLDOWN_MS = 10_000;
+/** Longest we will honour a `Retry-After`, so a hostile or broken header cannot stall the app. */
+const MAX_COOLDOWN_MS = 15_000;
+/** Other transport failures back off 2 s, 4 s, 8 s ... up to a minute while they keep failing. */
+const FAIL_BASE_MS = 2_000;
+const FAIL_MAX_MS = 60_000;
+
+const retryAfterMs = (e: unknown): number | null => {
+  const h = (e as { response?: { headers?: unknown } } | null)?.response?.headers as
+    | { get?: (k: string) => string | null; [k: string]: unknown }
+    | undefined;
+  if (!h) return null;
+  const raw = typeof h.get === 'function' ? h.get('retry-after') : (h['retry-after'] as string | undefined);
+  const secs = Number(raw);
+  return raw != null && Number.isFinite(secs) && secs >= 0 ? secs * 1000 : null;
+};
+
+const bench = (url: string, e: unknown) => {
+  const prev = health.get(url) ?? { coolUntil: 0, fails: 0 };
+  const fails = prev.fails + 1;
+  const ms = isRateLimited(e)
+    ? Math.min(MAX_COOLDOWN_MS, retryAfterMs(e) ?? THROTTLE_COOLDOWN_MS)
+    : Math.min(FAIL_MAX_MS, FAIL_BASE_MS * 2 ** (fails - 1));
+  health.set(url, { coolUntil: Math.max(prev.coolUntil, Date.now() + ms), fails });
+};
+
+const coolingFor = (url: string): number => Math.max(0, (health.get(url)?.coolUntil ?? 0) - Date.now());
+
+type Pool = { url: string; server: rpc.Server }[];
+
 const walk = async <T>(
-  servers: rpc.Server[],
+  pool: Pool,
   start: number,
   onStick: (idx: number) => void,
   op: (s: rpc.Server) => Promise<T>,
   /**
-   * Full passes over the pool. Reads take more than one: the public mainnet RPC answers bursts
-   * with 429/5xx for a second or two at a time, and when the only fallback is itself down every
-   * endpoint fails within one pass. A second pass after a short pause rides that out, where
-   * failing fast turned one throttled second into "Couldn't reach the network".
+   * Attempts before giving up. Reads get several per endpoint: when every endpoint is benched we
+   * wait out the shortest cooldown rather than failing, because a throttle that clears in a few
+   * seconds should cost a few seconds, not a "Couldn't reach the network" banner.
    */
-  rounds = 1,
+  maxAttempts = pool.length,
 ): Promise<T> => {
   let lastErr: unknown = new Error('No RPC endpoint configured');
-  for (let round = 0; round < rounds; round++) {
-    if (round > 0) await sleep(jitter(600 * 2 ** (round - 1)));
-    for (let i = 0; i < servers.length; i++) {
-      const idx = (start + i) % servers.length;
-      // Retry a THROTTLED endpoint in place before moving on. Failing over on a 429 just relocates
-      // the burst to the next endpoint and throttles that one too; backing off actually resolves it.
-      for (let attempt = 0; attempt < 3; attempt++) {
-        let throttled: boolean;
-        await acquire();
-        try {
-          const out = await withTimeout(op(servers[idx]));
-          if (idx !== start) onStick(idx);
-          return out;
-        } catch (e) {
-          if (!isTransportFailure(e)) throw e;
-          lastErr = e;
-          throttled = isRateLimited(e);
-        } finally {
-          release();
-        }
-        // eslint knows the try either returns or throws, so `throttled` is always assigned here.
-        // Back off OUTSIDE the semaphore. Sleeping while holding a slot would starve the queue and
-        // turn one throttled call into a stall for every read behind it.
-        if (throttled && attempt < 2) {
-          await sleep(jitter(250 * 2 ** attempt));
-          continue;
-        }
+  let attempts = 0;
+  while (attempts < maxAttempts && pool.length > 0) {
+    // First endpoint, in preference order from `start`, that is not benched.
+    let idx = -1;
+    let soonest = Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const j = (start + i) % pool.length;
+      const wait = coolingFor(pool[j].url);
+      if (wait === 0) {
+        idx = j;
         break;
       }
+      soonest = Math.min(soonest, wait);
+    }
+    if (idx === -1) {
+      // Everything is benched: wait for the first endpoint to come back, then pick again.
+      await sleep(jitter(Math.min(soonest, MAX_COOLDOWN_MS) + 50));
+      continue;
+    }
+    await acquire();
+    // Another call may have benched this endpoint while we queued for a slot. Pick again rather
+    // than spend an attempt confirming what it already found out.
+    if (coolingFor(pool[idx].url) > 0) {
+      release();
+      continue;
+    }
+    attempts += 1;
+    try {
+      const out = await withTimeout(op(pool[idx].server));
+      health.delete(pool[idx].url);
+      if (idx !== start) onStick(idx);
+      return out;
+    } catch (e) {
+      if (!isTransportFailure(e)) throw e;
+      lastErr = e;
+      bench(pool[idx].url, e);
+    } finally {
+      release();
     }
   }
   // Always an Error: a JSON-RPC error body is a plain `{ code, message }` object, and rejecting
@@ -250,15 +305,15 @@ const walk = async <T>(
     : new Error(String((lastErr as { message?: unknown } | null)?.message ?? lastErr));
 };
 
-/** Passes over the read pool before a read gives up. See `walk`. */
-const READ_ROUNDS = 2;
+/** Attempts a read may make before it gives up. See `walk`. */
+const READ_ATTEMPTS = Math.max(4, RPC_URLS.length * 2);
 
 const failover = <T>(op: (s: rpc.Server) => Promise<T>): Promise<T> => {
   if (activeIdx !== 0 && Date.now() - activeSince > STICKY_MS) activeIdx = 0;
   return walk(readPool, activeIdx, (i) => {
     activeIdx = i;
     activeSince = Date.now();
-  }, op, READ_ROUNDS);
+  }, op, READ_ATTEMPTS);
 };
 
 /** Same, over the write pool. Used by {@link writeContract} for every call in a transaction flow. */
@@ -352,6 +407,26 @@ export const readContract = async <T = unknown>(
   args: xdr.ScVal[] = [],
   /** Any funded account works as the simulation source; reads don't need the user. */
   source = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI',
+): Promise<T> => {
+  // Identical reads already in flight share one request. A dashboard refresh asks for
+  // `exchange_rate` four times, `getPortfolio` twice and the PT balance three times; each copy
+  // spent rate-limit budget on the same answer. Only in-flight promises are shared, never settled
+  // results, so nothing here can serve a value older than the request that asked for it.
+  const key = `${NETWORK.passphrase}|${source}|${contractId}|${method}|${args.map((a) => a.toXDR('base64')).join(',')}`;
+  const pending = inflightReads.get(key);
+  if (pending) return pending as Promise<T>;
+  const p = simulateRead<T>(contractId, method, args, source).finally(() => inflightReads.delete(key));
+  inflightReads.set(key, p);
+  return p;
+};
+
+const inflightReads = new Map<string, Promise<unknown>>();
+
+const simulateRead = async <T>(
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[],
+  source: string,
 ): Promise<T> => {
   const contract = new Contract(contractId);
   const account = new Account(source, '0');
