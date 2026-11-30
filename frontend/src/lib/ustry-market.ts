@@ -56,6 +56,17 @@ export function marketAddress(series: SeriesConfig): string | null {
   return series.source === 'ustry' ? (series.ustry?.market ?? null) : null;
 }
 
+/** A wallet's balance of a classic asset's SAC. A wallet with no trustline holds none of it, but the
+ *  SAC rejects the read with `Error(Contract, #13)` (TrustlineMissingError) rather than returning 0. */
+async function readAssetBalance(asset: string, wallet: string): Promise<bigint> {
+  try {
+    return await readContract<bigint>(asset, 'balance', [addr(wallet)]);
+  } catch (e) {
+    if (e instanceof Error && /Error\(Contract, #13\)/.test(e.message)) return 0n;
+    throw e;
+  }
+}
+
 export async function readUstryMarket(
   series: SeriesConfig,
   address: string | null,
@@ -82,9 +93,7 @@ export async function readUstryMarket(
       address
         ? readContract<[bigint, bigint, bigint]>(market, 'lp_position', [addr(address)])
         : Promise.resolve<[bigint, bigint, bigint]>([0n, 0n, 0n]),
-      address
-        ? readContract<bigint>(c.asset, 'balance', [addr(address)])
-        : Promise.resolve(0n),
+      address ? readAssetBalance(c.asset, address) : Promise.resolve(0n),
       readContract<bigint>(market, 'ln_fee_root'),
       readContract<bigint>(market, 'expiry'),
       readContract<string>(market, 'admin').catch(() => null),
@@ -289,7 +298,7 @@ const clampToHeld = (x: bigint, held: bigint) => (x > held ? held : x);
 /** The wallet's balance of the market's USTRY leg, read from the market's own asset binding. */
 async function walletUstry(market: string, wallet: string): Promise<bigint> {
   const asset = await readContract<string>(market, 'asset_token');
-  return readContract<bigint>(asset, 'balance', [addr(wallet)]);
+  return readAssetBalance(asset, wallet);
 }
 
 export async function writeAddLiquidity(
