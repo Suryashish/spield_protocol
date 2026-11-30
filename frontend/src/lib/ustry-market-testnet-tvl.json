@@ -1,0 +1,19 @@
+{
+  "network": "testnet",
+  "label": "tvl",
+  "series": "CBGUKDJTM5PMUIKMODJBK7KY2G26QKPHR4KJ24Z4YC3Q7LA6WPEUM4PW",
+  "market": "CC3JWWXNDX2PFQUMCHLQFCS5HJ7KXNGZ2JCT4HR7KNZ6VHBDQKDPSGVW",
+  "scalarRoot": "160000000000000",
+  "lnFeeRoot": "1000000000",
+  "initialApy": "35000000000",
+  "treasury": "GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF",
+  "treasuryShareBps": 2000,
+  "seed": {
+    "ptFace": "899992986",
+    "ustry": "541050000",
+    "shares": "697810726"
+  },
+  "wasm": {
+    "market": "3151df804357e5dc3d9fd6c97302f690a8996b34ccef032945754baf6af1fbe1"
+  }
+}
