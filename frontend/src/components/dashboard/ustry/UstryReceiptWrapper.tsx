@@ -31,6 +31,7 @@ import {
   units,
 } from '@/lib/ustry';
 import { fundRoute, swapRoute, type FundAsset } from '@/lib/ustry-route';
+import { assertSorobanFeeXlm } from '@/lib/horizon';
 import { crossOut as withCrossOut } from '@/lib/crosschain-route';
 import { ustryJourneyContracts } from '@/lib/ustryJourney';
 import { withdrawChains } from '@/lib/withdrawJourney';
@@ -501,6 +502,8 @@ export default function UstryReceiptWrapper({
     };
     try {
       await ensureTrustlines(viaUsdc ? [usdc, ustry] : [ustry]);
+      // A plain swap is classic and costs next to nothing; every other route ends in a Soroban call.
+      if (!swapOnly) await assertSorobanFeeXlm(address);
       if (swapOnly) {
         // One DEX swap and nothing else: USDC → USTRY (Wrap) or USTRY → USDC (Unwrap).
         // (A swap always pays or receives USDC, so a reviewed quote is required above.)

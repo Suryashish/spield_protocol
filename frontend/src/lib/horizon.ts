@@ -124,6 +124,23 @@ export const receiveReadiness = async (
   return { exists: true, hasTrustline, spendableXlm };
 };
 
+/** XLM a USTRY route keeps spendable for its Soroban signatures. A deposit_split costs ~0.08 XLM on
+ *  mainnet and a market trade can follow a sync, so this leaves headroom for two or three calls. */
+export const MIN_SOROBAN_XLM = 0.25;
+
+/**
+ * Refuse to start a route whose later Soroban step the wallet cannot pay for. Without this, the
+ * classic swap (0.00001 XLM) goes through and the mint then fails, leaving USTRY stranded mid-route.
+ * Call it after any trustline is added: each one locks another 0.5 XLM of reserve.
+ */
+export async function assertSorobanFeeXlm(address: string): Promise<void> {
+  const { spendableXlm } = await receiveReadiness(address, { code: 'XLM', issuer: '' });
+  if (spendableXlm < MIN_SOROBAN_XLM)
+    throw new Error(
+      `Your wallet has ${spendableXlm.toFixed(4)} XLM above its reserve. Add at least ${(MIN_SOROBAN_XLM - spendableXlm).toFixed(2)} XLM so it can pay the network fees, then try again. Nothing has moved.`,
+    );
+}
+
 /** Add a trustline to `CODE:ISSUER` for `address`. Returns `null` when it already exists. */
 export const addAssetTrustline = async (
   address: string,

@@ -37,6 +37,7 @@ import {
 import AmountField from '../sections/AmountField';
 import { tradeRoute } from '@/lib/ustry-route';
 import { crossOut } from '@/lib/crosschain-route';
+import { assertSorobanFeeXlm } from '@/lib/horizon';
 import { type PickerOption } from './AssetPicker';
 import FundRoute, { type RouteProgress } from './FundRoute';
 import type { UstryDashboardModel } from './useUstryDashboard';
@@ -477,6 +478,7 @@ export default function UstryTradePanel({
     };
     try {
       await ensureTrustlines(asset === 'usdc' ? [usdc, ustry] : [ustry]);
+      await assertSorobanFeeXlm(wallet);
       if (buying) {
         // Step 1 (USDC / sUSTRY): turn only what the trade needs into USTRY.
         let spend = entered;
