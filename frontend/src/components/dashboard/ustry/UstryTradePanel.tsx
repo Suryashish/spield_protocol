@@ -36,6 +36,7 @@ import {
 } from '@/lib/ustry-market';
 import AmountField from '../sections/AmountField';
 import { tradeRoute } from '@/lib/ustry-route';
+import { ustryBuyPtCard, ustryBuyYtCard } from '@/lib/shareCard';
 import { crossOut } from '@/lib/crosschain-route';
 import { assertSorobanFeeXlm } from '@/lib/horizon';
 import { type PickerOption } from './AssetPicker';
@@ -505,6 +506,25 @@ export default function UstryTradePanel({
           if (!(await m.transact('Withdraw sUSTRY to USTRY', 'withdraw_receipts', spend)))
             throw new Error('The sUSTRY withdrawal did not go through. Nothing was traded.');
         }
+        // The share card for the buy: the reviewed quote the trade is held to (its min-out), paid in
+        // the unit the user started with. A card never fails the trade (see `m.run`).
+        const paidUnit = asset === 'usdc' ? 'USDC' : 'USTRY';
+        const buyShare =
+          mode === 'buyPt'
+            ? ustryBuyPtCard({
+                paid: asset === 'usdc' ? entered : spend,
+                paidUnit,
+                // Pro rata to the USTRY actually in hand, as the trade's floor is.
+                pt: reviewed.ustry > 0n ? (reviewed.out * spend) / reviewed.ustry : reviewed.out,
+                expiry: series.expiry,
+              })
+            : ustryBuyYtCard({
+                // The quoted charge, not the max-in: the market refunds the unused allowance.
+                paid: asset === 'usdc' ? reviewed.expectedCost : reviewed.expectedUstry,
+                paidUnit,
+                yt: reviewed.out,
+                expiry: series.expiry,
+              });
         // Final step: the trade itself, sized on the USTRY actually in hand.
         begin(two ? 1 : 0, two ? `2 of ${of}` : null);
         const ok =
@@ -516,7 +536,7 @@ export default function UstryTradePanel({
                   reviewed.ustry > 0n ? (reviewed.out * spend) / reviewed.ustry : reviewed.out;
                 const bound = await reviewedBound('buy_pt', spend, reviewedPt);
                 return writeTrade(series, wallet, 'buy_pt', spend, bound);
-              })
+              }, buyShare)
             : await m.run('Buy YT with USTRY', async () => {
                 // USTRY and sUSTRY put exactly the quoted max-in in hand, so the trade requests
                 // exactly the face shown. A USDC fill can differ from its quote, so it re-sizes on
@@ -527,7 +547,7 @@ export default function UstryTradePanel({
                 if (asset === 'usdc' && face < minAfterSlippage(reviewed.face, slippageBps))
                   throw new Error(MOVED);
                 return writeTrade(series, wallet, 'buy_yt', face, maxIn);
-              });
+              }, buyShare)
         if (!ok)
           throw new Error(
             two ? `The trade did not go through. Your ${NAME[asset]} is now USTRY in your wallet: pay with USTRY to finish.` : 'The trade did not go through.',
@@ -778,6 +798,7 @@ export default function UstryTradePanel({
             factor={factor}
             nowMs={m.clock}
             onSettled={() => void m.refresh()}
+            onRecorded={m.record}
           />
         ) : (<>
         <AmountField

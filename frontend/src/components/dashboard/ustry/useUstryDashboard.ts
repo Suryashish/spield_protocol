@@ -15,9 +15,17 @@ import {
   ustryErrorFormatter,
   type UstrySnapshot,
 } from '@/lib/ustry';
+import { isShareCard, type ShareCard } from '@/lib/shareCard';
+import { resolveShare, type ShareOffer } from '@/lib/useTxAction';
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'Could not complete the request.';
-type Activity = { hash: string; label: string; time: number };
+/**
+ * One confirmed action, kept on this device. `card` is the share card the success toast offered,
+ * stored whole so the Activity page can offer the same image later. USTRY has no event indexer
+ * the way the Blend feed does, so the card cannot be rebuilt from chain; it is kept instead.
+ */
+export type UstryActivityItem = { hash: string; label: string; time: number; card?: ShareCard };
+type Activity = UstryActivityItem;
 export function useUstryDashboard() {
   const { activeSeries } = useSeries();
   const { address, onCorrectNetwork, openWalletPicker, connecting } = useWallet();
@@ -54,6 +62,8 @@ export function useUstryDashboard() {
                 typeof a.label === 'string' &&
                 typeof a.time === 'number',
             )
+            // A card that does not parse is dropped, not the row: the row is still history.
+            .map((a) => (a.card === undefined || isShareCard(a.card) ? a : { ...a, card: undefined }))
             .slice(0, 20)
         : [];
     } catch {
@@ -161,14 +171,33 @@ export function useUstryDashboard() {
       return next;
     });
   };
-  async function run(label: string, fn: () => Promise<{ hash: string }>) {
+  /**
+   * Runs a signed action with toasts, the activity log and a refresh. `share` is the card the
+   * success toast offers and the Activity row keeps: a card, or a function of the confirmed
+   * result for cards whose figures are only known once it lands. Resolving it can never fail
+   * the action (see `resolveShare`).
+   */
+  async function run(
+    label: string,
+    fn: () => Promise<{ hash: string }>,
+    share?: ShareOffer | ((result: { hash: string }) => ShareCard | null | Promise<ShareCard | null>),
+  ) {
     if (!walletReady || busy) return false;
     setBusy(true);
     const id = push({ kind: 'pending', title: label, message: 'Confirm in your wallet…' });
     try {
       const result = await fn();
-      record({ hash: result.hash, label, time: clock });
-      update(id, { kind: 'success', title: label + ' confirmed', hash: result.hash, message: undefined });
+      const card = await resolveShare(
+        typeof share === 'function' ? () => share(result) : share,
+      );
+      record({ hash: result.hash, label, time: Date.now(), card });
+      update(id, {
+        kind: 'success',
+        title: label + ' confirmed',
+        hash: result.hash,
+        message: undefined,
+        share: card,
+      });
       if (mounted.current) {
         await refresh();
       }
@@ -180,9 +209,15 @@ export function useUstryDashboard() {
       if (mounted.current) setBusy(false);
     }
   }
-  async function transact(label: string, method: string, amount?: bigint, minimum = 0n) {
+  async function transact(
+    label: string,
+    method: string,
+    amount?: bigint,
+    minimum = 0n,
+    share?: Parameters<typeof run>[2],
+  ) {
     if (!address) return false;
-    return run(label, () => writeUstry(activeSeries, address, method, amount, minimum));
+    return run(label, () => writeUstry(activeSeries, address, method, amount, minimum), share);
   }
   async function transfer(
     token: 'receipt' | 'pt' | 'yt',
@@ -215,8 +250,8 @@ export function useUstryDashboard() {
     // unfolded yield (USTRY-ISSUES.md #1).
     return run('Finalize USTRY series', () => finalizeUstry(activeSeries, address));
   }
-  async function onConverted(hash: string) {
-    record({ hash, label: 'USDC / USTRY conversion', time: clock });
+  async function onConverted(hash: string, card?: ShareCard) {
+    record({ hash, label: 'USDC / USTRY conversion', time: Date.now(), card });
     await refresh();
   }
   return {
@@ -245,6 +280,11 @@ export function useUstryDashboard() {
     refresh,
     /** Runs any signed action with the dashboard's toasts, activity log and refresh. */
     run,
+    /**
+     * Adds a confirmed action to the activity log, with its share card. For flows that run their
+     * own toasts (the cross-chain journeys) and so do not go through `run`.
+     */
+    record,
     transact,
     transfer,
     finalize,

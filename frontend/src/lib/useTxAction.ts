@@ -13,7 +13,7 @@ import type { WriteResult } from '@/lib/soroban';
 export type ShareOffer = ShareCard | (() => ShareCard | null | Promise<ShareCard | null>);
 
 /** Never lets a card stand between a confirmed transaction and its confirmation. */
-const resolveShare = async (offer?: ShareOffer): Promise<ShareCard | undefined> => {
+export const resolveShare = async (offer?: ShareOffer): Promise<ShareCard | undefined> => {
   if (!offer) return undefined;
   try {
     return (typeof offer === 'function' ? await offer() : offer) ?? undefined;

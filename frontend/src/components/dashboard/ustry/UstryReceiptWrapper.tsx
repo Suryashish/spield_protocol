@@ -30,6 +30,7 @@ import {
   tokensFor,
   units,
 } from '@/lib/ustry';
+import { ustryDepositCard, ustryRedeemCard, ustrySplitCard } from '@/lib/shareCard';
 import { fundRoute, swapRoute, type FundAsset } from '@/lib/ustry-route';
 import { assertSorobanFeeXlm } from '@/lib/horizon';
 import { crossOut as withCrossOut } from '@/lib/crosschain-route';
@@ -553,6 +554,9 @@ export default function UstryReceiptWrapper({
         }
         begin(viaUsdc ? 1 : 0);
         setPhase(product === 'ptyt' ? 'Mint PT + YT' : 'Deposit into sUSTRY');
+        // The card shows what left the wallet: the USDC typed in when a swap came first, else the
+        // USTRY deposited. `tokens` is the exact USTRY the series receives.
+        const paidUnit = viaUsdc ? 'USDC' : 'USTRY';
         const minted =
           product === 'ptyt'
             ? await m.transact(
@@ -560,8 +564,26 @@ export default function UstryReceiptWrapper({
                 'deposit_split',
                 tokens,
                 minimumFace || 1n,
+                // PT and YT are the face the reviewed preview showed, at the NAV factor it used.
+                () => {
+                  const face = faceFor(tokens, factor);
+                  return ustrySplitCard({
+                    amount: viaUsdc ? entered : tokens,
+                    paidUnit,
+                    pt: face,
+                    yt: face,
+                    maturity: m.activeSeries.expiry,
+                  });
+                },
               )
-            : await m.transact(`Deposit ${assetLabel} into sUSTRY`, 'deposit', tokens);
+            : await m.transact(
+                `Deposit ${assetLabel} into sUSTRY`,
+                'deposit',
+                tokens,
+                0n,
+                // sUSTRY receipts mint one for one against the USTRY deposited.
+                () => ustryDepositCard({ amount: viaUsdc ? entered : tokens, paidUnit, receipts: tokens }),
+              );
         if (!minted)
           throw new Error(
             viaUsdc
@@ -588,6 +610,21 @@ export default function UstryReceiptWrapper({
                 'redeem',
                 entered,
                 exitMinimum || 1n,
+                // Only the matured redemption is a payout worth sharing; a combine is an undo.
+                m.matured
+                  ? async () => {
+                      // The USTRY the wallet actually gained, once Horizon shows it; otherwise the
+                      // reviewed payout (the contract enforces at least `exitMinimum`).
+                      let paid = expectedPayout;
+                      try {
+                        const gained = (await conversionBalance(address, ustry)) - before;
+                        if (gained >= exitMinimum && gained > 0n) paid = gained;
+                      } catch {
+                        /* keep the reviewed payout */
+                      }
+                      return ustryRedeemCard({ pt: entered, ustry: paid });
+                    }
+                  : undefined,
               )
             : await m.transact(`Withdraw sUSTRY to ${assetLabel}`, 'withdraw_receipts', entered);
         if (!withdrawn)
@@ -886,6 +923,7 @@ export default function UstryReceiptWrapper({
               void m.refresh();
               void refreshBalance();
             }}
+            onRecorded={m.record}
           />
         ) : (
           <>
