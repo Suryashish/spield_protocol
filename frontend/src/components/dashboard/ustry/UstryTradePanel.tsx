@@ -650,6 +650,28 @@ export default function UstryTradePanel({
       : quote && quote.out > 0n
         ? fmtTok(quote.out)
         : 'no quote';
+  // A sale's "Minimum received", computed exactly as the sale enforces it (see `reviewedBound` and
+  // the USTRY -> USDC swap in `onSubmit`): the market leg is held to the reviewed USTRY less the
+  // slippage setting; a USDC payout is then held to the reviewed USDC, pro rata to that USTRY, less
+  // the slippage setting again; sUSTRY is a deposit of the USTRY received, with no further floor.
+  // Cross-chain sales are their own flow with their own review.
+  const minUstry = !buying && quote && quote.ustry > 0n ? minAfterSlippage(quote.ustry, slippageBps) : 0n;
+  const minReceived: { amount: bigint; token: string; note?: string } | null =
+    buying || crossSell || !quote || quote.error || quote.out <= 0n || minUstry <= 0n
+      ? null
+      : asset === 'usdc'
+        ? {
+            amount: minAfterSlippage((quote.out * minUstry) / quote.ustry, slippageBps),
+            token: 'USDC',
+            note: `Held as ${fmtTok(minUstry)} USTRY on the sale, then swapped to USDC on the Stellar exchange in a second signature, with the same slippage setting.`,
+          }
+        : asset === 'sustry'
+          ? {
+              amount: minUstry,
+              token: 'USTRY',
+              note: 'Then deposited into sUSTRY in a second signature.',
+            }
+          : { amount: minUstry, token: 'USTRY' };
   const fixedReturn =
     mode === 'buyPt' && quote && quote.out > 0n && factor > 0n
       ? quote.out - ustryToFace(quote.ustry, factor)
@@ -894,6 +916,26 @@ export default function UstryTradePanel({
               ${fmtTok(fixedReturn)} of fixed return at the series&apos; high-water NAV, locked in now
               and paid in USTRY at maturity.
             </p>
+          )}
+
+          {minReceived && amountValid && !quoting && (
+            <div data-testid="sell-minimum-received" className="mt-2 border-t border-border/60 pt-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  Minimum received
+                  <InfoTooltip
+                    size={11}
+                    content={`The least this sale can pay. It is the quoted amount less your ${Number(slippageBps) / 100}% slippage setting, and the sale is held to it: if the price moves further before you sign, nothing is sent and you see the new quote.`}
+                  />
+                </span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {fmtTok(minReceived.amount)} {minReceived.token}
+                </span>
+              </div>
+              {minReceived.note && (
+                <p className="mt-1 text-[11px] leading-tight text-muted-foreground">{minReceived.note}</p>
+              )}
+            </div>
           )}
 
           {quote?.error && amountValid && <p className="mt-2 text-xs text-ember-text">{quote.error}</p>}

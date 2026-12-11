@@ -1093,16 +1093,11 @@ export const sellPtForUsdc = async (
   ptIn: bigint,
   /** Caller's slippage tolerance in bps below the executable amount. */
   slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+  /** The "Minimum received" the user reviewed; the trade is held to it. See {@link sellMinimum}. */
+  shownMinOut?: bigint,
 ): Promise<WriteResult> => {
   if (!ROUTER_AVAILABLE || !SR_CONTRACTS) return routerNotDeployed();
-  const quoted = await quoteSellPtForUsdc(ptIn);
-  const basis = await executableOut(
-    'sell_pt_for_usdc',
-    [addr(wallet), i128(ptIn), i128(0n), u32(0)],
-    wallet,
-    quoted,
-  );
-  const minOut = floorOut(basis, slippageBps);
+  const minOut = heldToShown(await sellMinimum('sellPtForUsdc', wallet, ptIn, slippageBps), shownMinOut);
   return writeContract(wallet, SR_CONTRACTS.router, 'sell_pt_for_usdc', [
     addr(wallet),
     i128(ptIn),
@@ -1130,16 +1125,20 @@ export const sellYtToUsdc = async (
   wallet: string,
   ytIn: bigint,
   onProgress?: (step: 'sell' | 'unwrap', of: number) => void,
+  /** Caller's slippage tolerance in bps, applied to the SR the sale leg pays. */
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+  /** The reviewed minimum, in SR, for the sale leg. See {@link sellMinimum}. */
+  shownMinSr?: bigint,
 ): Promise<WriteResult> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
-  const quoted = await quoteSellYt(ytIn);
-  if (quoted <= 0n) {
-    throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
-  }
+  // The floor is on the sale leg, in SR, sized like every other sale: from a simulation of the real
+  // call, less the user's slippage. (It used to be a fixed 1% under the `quote_sell_yt` view, which
+  // ignored the slippage setting and, because the view over-reports a sale, could trip itself.)
+  const minSr = heldToShown(await sellMinimum('sellYtToUsdc', wallet, ytIn, slippageBps), shownMinSr);
   const before = await safeBalance(SR_CONTRACTS.sr, wallet);
 
   onProgress?.('sell', 2);
-  await sellYt(wallet, ytIn, (quoted * 99n) / 100n);
+  await sellYt(wallet, ytIn, minSr);
 
   // Unwrap what the sale actually produced, not the quote — re-read rather than assume, since the
   // market re-prices against the live index between the two transactions.
@@ -1370,26 +1369,76 @@ export const buyYtWithSr = async (wallet: string, ytOut: bigint): Promise<WriteR
   return buyYtExactOut(wallet, ytOut, padded < held ? padded : held);
 };
 
+/** The four Stellar sell routes the trade panel offers. */
+export type SellRoute = 'sellPtForSr' | 'sellYtForSr' | 'sellPtForUsdc' | 'sellYtToUsdc';
+
+/** What a sale is held to, as {@link sellMinimum} sizes it. */
+export type SellMinimum = {
+  /** The floor the transaction enforces (`min_out`), in `unit`. */
+  minOut: bigint;
+  /** `SR` for the market sales and for the sale leg of YT -> USDC (its unwrap has no floor). */
+  unit: 'SR' | 'USDC';
+  /** What the floor is sized from: what the trade is expected to pay. */
+  expected: bigint;
+  /** True when `expected` comes from simulating the real call; false when only the view answered. */
+  simulated: boolean;
+};
+
+const SELL_ENTRY: Record<SellRoute, { on: 'market' | 'router'; method: string; quote: (n: bigint) => Promise<bigint>; unit: 'SR' | 'USDC' }> = {
+  sellPtForSr: { on: 'market', method: 'swap_exact_pt_for_sr', quote: quoteSellPt, unit: 'SR' },
+  sellYtForSr: { on: 'market', method: 'sell_yt_exact_in', quote: quoteSellYt, unit: 'SR' },
+  sellPtForUsdc: { on: 'router', method: 'sell_pt_for_usdc', quote: quoteSellPtForUsdc, unit: 'USDC' },
+  // Two transactions: the floor sits on the first, the SR sale. The unwrap converts at the SR rate.
+  sellYtToUsdc: { on: 'market', method: 'sell_yt_exact_in', quote: quoteSellYt, unit: 'SR' },
+};
+
 /**
- * Floor for a market sale that pays SR. The `quote_sell_*` views price on SR's stored rate and so
- * OVER-report a sale whenever nothing has synced recently (`FINAL_CHECK.md` V2-01); simulating the
- * real call runs the synchronized pricing the submission will run. Falls back to the view.
+ * **The "Minimum received" of a sale: the exact floor the transaction enforces.**
+ *
+ * One function for the screen and for the transaction, so the number the user reviews is the
+ * number signed. The floor is sized from a simulation of the real entry point, because the
+ * `quote_sell_*` views price on SR's stored rate and OVER-report a sale whenever nothing has
+ * synced recently (`FINAL_CHECK.md` V2-01); the view is the fallback when simulation has nothing
+ * to say (no wallet yet, a balance too small, an older deployment). The floor is that amount less
+ * the user's slippage setting.
+ *
+ * `null` when neither the simulation nor the view can price the sale (the pool cannot fill it).
  */
-const marketSaleFloor = async (
-  wallet: string,
-  method: 'swap_exact_pt_for_sr' | 'sell_yt_exact_in',
+export const sellMinimum = async (
+  route: SellRoute,
+  wallet: string | null,
   amountIn: bigint,
-  quoted: bigint,
-  slippageBps: bigint,
-): Promise<bigint> => {
-  if (!SR_CONTRACTS) return floorOut(quoted, slippageBps);
-  const simulated = await simulateCall(
-    SR_CONTRACTS.market,
-    method,
-    [addr(wallet), i128(amountIn), i128(0n), u32(0)],
-    wallet,
-  );
-  return floorOut(simulated !== null && simulated > 0n ? simulated : quoted, slippageBps);
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+): Promise<SellMinimum | null> => {
+  if (!SR_CONTRACTS || amountIn <= 0n) return null;
+  const e = SELL_ENTRY[route];
+  if (e.on === 'router' && !ROUTER_AVAILABLE) return null;
+  const target = e.on === 'router' ? SR_CONTRACTS.router : SR_CONTRACTS.market;
+  const simulated = wallet
+    ? await simulateCall(target, e.method, [addr(wallet), i128(amountIn), i128(0n), u32(0)], wallet)
+    : null;
+  if (simulated !== null && simulated > 0n) {
+    return { minOut: floorOut(simulated, slippageBps), unit: e.unit, expected: simulated, simulated: true };
+  }
+  const quoted = await e.quote(amountIn);
+  if (quoted <= 0n) return null;
+  return { minOut: floorOut(quoted, slippageBps), unit: e.unit, expected: quoted, simulated: false };
+};
+
+/** Shown when the price moved past the slippage setting between review and signing. */
+export const PRICE_MOVED_SINCE_REVIEW =
+  'The price moved past your slippage setting since you reviewed this trade. Nothing was sent; review the new minimum.';
+
+/**
+ * The floor to sign: never below the minimum the user reviewed (`shown`), never below a fresh one.
+ * If the trade is now expected to pay less than the reviewed minimum, nothing is signed: the
+ * transaction would only revert, and the user should see the new number first.
+ */
+const heldToShown = (fresh: SellMinimum | null, shown?: bigint): bigint => {
+  if (!fresh) throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
+  if (shown === undefined || shown <= 0n) return fresh.minOut;
+  if (fresh.expected < shown) throw new Error(PRICE_MOVED_SINCE_REVIEW);
+  return fresh.minOut > shown ? fresh.minOut : shown;
 };
 
 /** **Sell PT for SR, one signature.** The proceeds stay in SR (no Blend withdrawal). */
@@ -1397,11 +1446,11 @@ export const sellPtForSr = async (
   wallet: string,
   ptIn: bigint,
   slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+  /** The "Minimum received" the user reviewed; the trade is held to it. */
+  shownMinOut?: bigint,
 ): Promise<WriteResult> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
-  const quoted = await quoteSellPt(ptIn);
-  if (quoted <= 0n) throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
-  return sellPt(wallet, ptIn, await marketSaleFloor(wallet, 'swap_exact_pt_for_sr', ptIn, quoted, slippageBps));
+  return sellPt(wallet, ptIn, heldToShown(await sellMinimum('sellPtForSr', wallet, ptIn, slippageBps), shownMinOut));
 };
 
 /**
@@ -1412,11 +1461,11 @@ export const sellYtForSr = async (
   wallet: string,
   ytIn: bigint,
   slippageBps: bigint = DEFAULT_SLIPPAGE_BPS,
+  /** The "Minimum received" the user reviewed; the trade is held to it. */
+  shownMinOut?: bigint,
 ): Promise<WriteResult> => {
   if (!SR_DEPLOYED || !SR_CONTRACTS) return notDeployed();
-  const quoted = await quoteSellYt(ytIn);
-  if (quoted <= 0n) throw new Error('The pool cannot fill that size right now. Try a smaller amount.');
-  return sellYt(wallet, ytIn, await marketSaleFloor(wallet, 'sell_yt_exact_in', ytIn, quoted, slippageBps));
+  return sellYt(wallet, ytIn, heldToShown(await sellMinimum('sellYtForSr', wallet, ytIn, slippageBps), shownMinOut));
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
