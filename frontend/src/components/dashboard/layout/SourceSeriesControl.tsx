@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 import { useSeries } from '@/context/SeriesContext';
+import { formatFixedRate, useSeriesFixedRates } from '@/hooks/useSeriesFixedRates';
 import type { YieldSource } from '@/lib/series';
 
 /**
@@ -48,6 +49,10 @@ function PillSelect({
 export default function SourceSeriesControl() {
   const { activeSeries, seriesList, endedSeries, sources, selectSource, selectSeries } =
     useSeries();
+  const shown = seriesList.filter((s) => s.source === activeSeries.source);
+  const isEnded = (id: string) => endedSeries.some((ended) => ended.id === id);
+  // Live series only: an ended series pays no new fixed rate, and skipping it saves RPC reads.
+  const rates = useSeriesFixedRates(shown.filter((s) => !isEnded(s.id)));
   return (
     <div className="flex min-w-0 items-center gap-2" data-tour="series-selector">
       <PillSelect
@@ -68,16 +73,18 @@ export default function SourceSeriesControl() {
         tourTarget="series-maturity"
         value={activeSeries.id}
         onChange={selectSeries}
-        className="max-w-[min(52vw,16rem)]"
+        className="max-w-[min(60vw,20rem)]"
       >
-        {seriesList
-          .filter((s) => s.source === activeSeries.source)
-          .map((s) => (
+        {shown.map((s) => {
+          const rate = isEnded(s.id) ? null : formatFixedRate(rates[s.id]);
+          return (
             <option key={s.id} value={s.id}>
-              {s.name} · {s.maturityDate}
-              {endedSeries.some((ended) => ended.id === s.id) ? ' · Ended' : ''}
+              {s.name}
+              {rate ? ` · ${rate}` : ''} · {s.maturityDate}
+              {isEnded(s.id) ? ' · Ended' : ''}
             </option>
-          ))}
+          );
+        })}
       </PillSelect>
     </div>
   );
