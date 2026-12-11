@@ -2,6 +2,13 @@ import { Account, Contract, Networks, StrKey, TransactionBuilder, rpc, scValToNa
 import { decodeFunctionData, encodeFunctionData, formatUnits, parseUnits } from 'viem';
 
 import { NETWORK_KEY, type NetworkKey } from './config';
+import {
+  RestoreFailedError,
+  autoRestoredEntryCount,
+  emitArchivedState,
+  restoreArchivedState,
+  simulateWithRestore,
+} from './restore';
 
 export type Hex = `0x${string}`;
 export type TransferMode = 'standard' | 'fast';
@@ -1016,7 +1023,6 @@ export const mintAndForward = async ({
   const server = await stellarRpcFor(config);
   let prepared: ReturnType<ReturnType<typeof rpc.assembleTransaction>['build']>;
   try {
-    const account = await server.getAccount(recipient);
     let inclusionFee = 100n;
     try {
       const stats = await server.getFeeStats();
@@ -1025,26 +1031,53 @@ export const mintAndForward = async ({
     } catch {
       // The network minimum remains a safe fallback outside surge periods.
     }
-    const transaction = new TransactionBuilder(account, {
-      fee: inclusionFee.toString(),
-      networkPassphrase: config.stellarPassphrase,
-    })
-      .addOperation(
-        new Contract(config.forwarder).call(
-          'mint_and_forward',
-          xdr.ScVal.scvBytes(hexToBytes(message) as unknown as Buffer),
-          xdr.ScVal.scvBytes(hexToBytes(attestation) as unknown as Buffer),
-        ),
-      )
-      // The signed transaction stays valid this long; the clock starts before the wallet prompt.
-      .setTimeout(180)
-      .build();
-    const simulation = await server.simulateTransaction(transaction);
+    // If the RPC asks for expired (archived) contract data to be restored first, the recipient
+    // signs a restore, then the receive is rebuilt on the next sequence number. On protocol 23+
+    // the receive restores archived entries itself and no extra step is needed. See `restore.ts`.
+    const { tx: transaction, sim: simulation } = await simulateWithRestore({
+      build: async () => new TransactionBuilder(await server.getAccount(recipient), {
+        fee: inclusionFee.toString(),
+        networkPassphrase: config.stellarPassphrase,
+      })
+        .addOperation(
+          new Contract(config.forwarder).call(
+            'mint_and_forward',
+            xdr.ScVal.scvBytes(hexToBytes(message) as unknown as Buffer),
+            xdr.ScVal.scvBytes(hexToBytes(attestation) as unknown as Buffer),
+          ),
+        )
+        // The signed transaction stays valid this long; the clock starts before the wallet prompt.
+        .setTimeout(180)
+        .build(),
+      simulate: (tx) => server.simulateTransaction(tx),
+      restore: async (preamble) => {
+        emitArchivedState({ kind: 'restore-start' });
+        try {
+          const hash = await restoreArchivedState({
+            server,
+            preamble,
+            address: recipient,
+            inclusionFee: inclusionFee.toString(),
+            networkPassphrase: config.stellarPassphrase,
+            sign: signTransaction,
+          });
+          emitArchivedState({ kind: 'restore-done', hash });
+          return hash;
+        } catch (err) {
+          emitArchivedState({ kind: 'restore-failed', message: err instanceof Error ? err.message : String(err) });
+          throw err;
+        }
+      },
+    });
     if (rpc.Api.isSimulationError(simulation)) {
       throw new Error('Stellar transaction simulation failed.');
     }
+    const autoRestored = autoRestoredEntryCount(simulation);
+    if (autoRestored > 0) emitArchivedState({ kind: 'auto', entries: autoRestored });
     prepared = rpc.assembleTransaction(transaction, simulation).build();
   } catch (error) {
+    // A restore error already says whether anything was sent; do not relabel it "nothing was submitted".
+    if (error instanceof RestoreFailedError) throw error;
     throw readable(error, 'prepare the receive');
   }
   onPreparedFee?.(prepared.fee);

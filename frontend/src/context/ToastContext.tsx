@@ -1,9 +1,10 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CheckCircle2, Loader2, XCircle, ExternalLink, Share2 } from 'lucide-react';
 
 import { useShareCard } from '@/context/ShareCardContext';
 import { explorerTx } from '@/lib/config';
+import { onArchivedState } from '@/lib/restore';
 import type { ShareCard } from '@/lib/shareCard';
 import { cn } from '@/lib/utils';
 
@@ -68,6 +69,33 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
   );
 
   const value = useMemo(() => ({ push, update, dismiss }), [push, update, dismiss]);
+
+  // Expired (archived) contract data: explain the extra wallet prompt or the higher fee. The
+  // transaction flows emit these from `soroban.ts` and `cctp.ts`; see `lib/restore.ts`.
+  useEffect(() => {
+    let restoreToast: number | null = null;
+    return onArchivedState((event) => {
+      if (event.kind === 'auto') {
+        const id = push({
+          kind: 'pending',
+          title: 'This transaction also restores expired data',
+          message: `${event.entries} expired contract ${event.entries === 1 ? 'entry is' : 'entries are'} brought back in the same transaction, so the network fee shown in your wallet is higher than usual.`,
+        });
+        setTimeout(() => dismiss(id), 15_000);
+      } else if (event.kind === 'restore-start') {
+        restoreToast = push({
+          kind: 'pending',
+          title: 'Restoring expired data first',
+          message: 'Approve the restore in your wallet. Your original transaction follows right after.',
+        });
+      } else if (restoreToast !== null) {
+        const id = restoreToast;
+        restoreToast = null;
+        if (event.kind === 'restore-done') dismiss(id);
+        else update(id, { kind: 'error', title: 'Restore did not complete', message: event.message });
+      }
+    });
+  }, [push, update, dismiss]);
 
   return (
     <ToastContext.Provider value={value}>
