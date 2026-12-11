@@ -151,7 +151,9 @@ next call into them starts paying a code renewal (unless the codes are extended 
 # 3. v2 Blend Series 1 (matured)
 
 *Everything below in this section is the 2026-09-01 launch record, kept as written. Series 1
-matured on 2026-09-30 and serves exits only; its "next steps" list is historical.*
+matured on 2026-09-30 and serves exits only; its "next steps" list is historical. One correction,
+added 2026-12-11: the record said the AMM was unseeded (`[0, 0]`). That was true at deploy time
+only; the market was seeded about 3 hours later, and the two lines below now say so, with the tx.*
 
 Deployed **2026-09-01** via [`scripts/deploy_mainnet.sh`](scripts/deploy_mainnet.sh) against the real
 **Blend FixedV2** pool and real **Circle USDC**. State file:
@@ -219,7 +221,7 @@ Secrets live in `wallets.md` — gitignored, mode 600, **never committed**.
 | SR `total_assets` | `20000034` — the seed, already earning in Blend |
 | `is_paused` | `false` |
 | Emissions destination | `spield_deployer` (treasury) |
-| Market reserves | `[0, 0]` — **the AMM is unseeded**; liquidity gets added from the dashboard |
+| Market reserves | `[0, 0]` at deploy time. **Seeded 2026-09-01 02:54 UTC**, about 3 hours later, from the dashboard by `GDVY…6MNM`: `add_liquidity` of 1 PT + 0.875 SR, tx [`36bc61cc…`](https://stellar.expert/explorer/public/tx/36bc61cc50b2cfe033903e16e881cf49710c73e60f16b03e6caf2878fc22c41d) (checked on Horizon 2026-12-11) |
 
 **Maturity is immutable.** `set_expiry` is reachable only from the one-shot `initialize`, and there is
 no roll function. A new series means a new deployment.
@@ -261,8 +263,11 @@ done
 - [x] **Vault seeded** with 2 USDC of coupon capacity — `deposit` works.
 - [x] Deposit cap set to 50 USDC. This is the mitigation for shipping unaudited.
 - [x] Frontend wired to these addresses (`frontend/src/lib/config.ts`, `mainnet.sr`).
-- [ ] **Seed the AMM** (`market.add_liquidity`) — reserves are `[0, 0]`. Being done from the dashboard
-      Liquidity page as an ordinary LP, not from the deploy script.
+- [x] **AMM seeded** (`market.add_liquidity`) on 2026-09-01 02:54 UTC from the dashboard Liquidity page
+      as an ordinary LP: 1 PT + 0.875 SR, tx [`36bc61cc…`](https://stellar.expert/explorer/public/tx/36bc61cc50b2cfe033903e16e881cf49710c73e60f16b03e6caf2878fc22c41d). The first trade followed 10 minutes later (a YT
+      buy, [`19879c8e…`](https://stellar.expert/explorer/public/tx/19879c8ebf406953a8d0bf59f2c9bbf3083bd0f78d7af5f1f273d974321d29c9)).
+      The liquidity was withdrawn after maturity on 2026-10-11
+      ([`2a1df00b…`](https://stellar.expert/explorer/public/tx/2a1df00b75e50c0f8f68bb206484f4f501f87ada25b358b9b56dcb0def156996)).
 - [x] **Admins rotated to the multisig** (2026-09-01). All six contracts answer `admin()` with
       `spield_admin_multisig`, nothing left pending. Verified on chain in both directions: the old
       deployer key signing alone is rejected with `TxBadAuth`, and so is any single multisig signer.
