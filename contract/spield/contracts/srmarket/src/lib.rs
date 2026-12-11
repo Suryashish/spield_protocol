@@ -50,6 +50,9 @@ mod governance_test;
 #[cfg(test)]
 mod economics_test;
 
+#[cfg(test)]
+mod fuzz_test;
+
 use soroban_sdk::{contract, contractimpl, panic_with_error, token, Address, Env, BytesN, String};
 use spield_shared::{
     governance,math, Error, SCALAR_12};
