@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getAddress, getNetwork, isConnected, requestAccess, setAllowed, signTransaction } from '@stellar/freighter-api'
 import { Contract, Networks, StrKey, TransactionBuilder, rpc, xdr } from '@stellar/stellar-sdk'
 import { decodeFunctionData, encodeFunctionData, formatUnits, parseUnits } from 'viem'
+import { autoRestoredEntryCount, restoreArchivedState, simulateWithRestore } from './restore'
 import './App.css'
 
 type Hex = `0x${string}`
@@ -435,21 +436,30 @@ function App() {
 
   const mintAndForward = async (message: Hex, attestation: Hex, recipient: string) => {
     const server = new rpc.Server(config.stellarRpc)
-    const account = await server.getAccount(recipient)
     let inclusionFee = 100n
     try {
       const stats = await server.getFeeStats()
       inclusionFee = BigInt(stats.sorobanInclusionFee.p95)
       if (inclusionFee < 100n) inclusionFee = 100n
     } catch { /* The network minimum remains a safe fallback outside surge periods. */ }
-    const transaction = new TransactionBuilder(account, { fee: inclusionFee.toString(), networkPassphrase: config.stellarPassphrase })
-      .addOperation(new Contract(config.forwarder).call('mint_and_forward', xdr.ScVal.scvBytes(hexToBytes(message)), xdr.ScVal.scvBytes(hexToBytes(attestation))))
-      .setTimeout(120).build()
-    const simulation = await server.simulateTransaction(transaction)
+    // Expired (archived) contract data: if the RPC asks for a restore first, the recipient signs
+    // one, then the receive is rebuilt and simulated again. On protocol 23+ the receive restores
+    // archived entries itself. See ./restore.ts.
+    const { tx: transaction, sim: simulation } = await simulateWithRestore({
+      build: async () => new TransactionBuilder(await server.getAccount(recipient), { fee: inclusionFee.toString(), networkPassphrase: config.stellarPassphrase })
+        .addOperation(new Contract(config.forwarder).call('mint_and_forward', xdr.ScVal.scvBytes(hexToBytes(message)), xdr.ScVal.scvBytes(hexToBytes(attestation))))
+        .setTimeout(120).build(),
+      simulate: (tx) => server.simulateTransaction(tx),
+      restore: (preamble) => {
+        setNotice('Some contract data this receive needs has expired. Approve the restore in Freighter first; the mint-and-forward follows.')
+        return restoreArchivedState({ server, preamble, address: recipient, inclusionFee: inclusionFee.toString(), networkPassphrase: config.stellarPassphrase, sign: signTransaction })
+      },
+    })
     if (rpc.Api.isSimulationError(simulation)) throw new Error('Stellar transaction simulation failed.')
+    const autoRestored = autoRestoredEntryCount(simulation)
     const prepared = rpc.assembleTransaction(transaction, simulation).build()
     setStellarPreparedFee(prepared.fee)
-    setNotice(`Review the Stellar mint-and-forward transaction. Its maximum network fee is ${formatXlmStroops(prepared.fee)} XLM; unused refundable resource fees are returned.`)
+    setNotice(`Review the Stellar mint-and-forward transaction. Its maximum network fee is ${formatXlmStroops(prepared.fee)} XLM; unused refundable resource fees are returned.${autoRestored > 0 ? ` It also restores ${autoRestored} expired contract ${autoRestored === 1 ? 'entry' : 'entries'}, which raises the fee.` : ''}`)
     const signed = await signTransaction(prepared.toXDR(), { networkPassphrase: config.stellarPassphrase, address: recipient })
     if (signed.error || !signed.signedTxXdr) throw new Error(signed.error?.message || 'Stellar signature was rejected.')
     const result = await server.sendTransaction(TransactionBuilder.fromXDR(signed.signedTxXdr, config.stellarPassphrase))

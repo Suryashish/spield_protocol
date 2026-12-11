@@ -145,7 +145,19 @@ pub fn setup_with_scalar(
     treasury_bps: u32,
     scalar_root: i128,
 ) -> World {
-    let env = Env::default();
+    setup_with_scalar_in(Env::default(), term, initial_apy_bps, ln_fee_root, treasury_bps, scalar_root)
+}
+
+/// Same, on a caller-made `Env`. The stateful fuzz (`fuzz_test.rs`) passes one that does not write
+/// a test snapshot on drop: it builds hundreds of worlds, and their snapshots are noise, not record.
+pub fn setup_with_scalar_in(
+    env: Env,
+    term: u64,
+    initial_apy_bps: u32,
+    ln_fee_root: i128,
+    treasury_bps: u32,
+    scalar_root: i128,
+) -> World {
     env.mock_all_auths();
     env.ledger().set_timestamp(1_700_000_000);
     env.cost_estimate().budget().reset_unlimited();

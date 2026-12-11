@@ -58,6 +58,9 @@ import {
   type SplitAdvice,
   buyYtFromUsdc,
   sellYtToUsdc,
+  sellMinimum,
+  type SellMinimum,
+  type SellRoute,
   daysToExpiry,
   isMatured,
   type SrMarketStats,
@@ -173,6 +176,8 @@ const SrTradePanel = () => {
   // ECO-01: null for almost every trade — it only speaks up when splitting would actually pay.
   const [advice, setAdvice] = useState<SplitAdvice | null>(null);
   const [quote, setQuote] = useState<bigint | null>(null);
+  /** A sale's "Minimum received": the floor the transaction will enforce, keyed by its inputs. */
+  const [minimum, setMinimum] = useState<(SellMinimum & { key: string }) | null>(null);
   /** For the YT buy: the face the solver landed on for the user's USDC budget. */
   const [ytFace, setYtFace] = useState<bigint>(0n);
   /**
@@ -313,6 +318,40 @@ const SrTradePanel = () => {
     };
   }, [amount, amountValid, mode, paySr, receiveSr]);
 
+  // A sale's "Minimum received", sized by the same `sellMinimum` the transaction uses, so the floor
+  // on screen is the floor signed. Cross-chain sales are their own flow with their own review.
+  const sellRoute: SellRoute | null =
+    mode === 'sellPt'
+      ? receiveSr
+        ? 'sellPtForSr'
+        : 'sellPtForUsdc'
+      : mode === 'sellYt'
+        ? receiveSr
+          ? 'sellYtForSr'
+          : 'sellYtToUsdc'
+        : null;
+  const minimumKey =
+    sellRoute && amountValid && !crossSell ? `${sellRoute}:${amount}:${slippageBps}:${address ?? ''}` : null;
+  useEffect(() => {
+    if (!minimumKey || !sellRoute) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const m = await sellMinimum(sellRoute, address ?? null, toBaseUnits(amount), slippageBps);
+        if (!cancelled) setMinimum(m ? { ...m, key: minimumKey } : null);
+      } catch {
+        if (!cancelled) setMinimum(null);
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // `stats` refreshes with the market, so the minimum is re-sized against the latest pool too.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minimumKey, stats]);
+  const shownMinimum = minimum && minimum.key === minimumKey ? minimum : null;
+
   // ECO-01 — is this trade big enough that splitting it would beat one shot?
   //
   // Measure the notional the CURVE actually sees, not whatever is in the input box. For a YT buy
@@ -380,9 +419,10 @@ const SrTradePanel = () => {
             ? buyPtWithSr(address, units, slippageBps)
             : buyPtWithUsdc(address, amount, slippageBps);
         case 'sellPt':
+          // Held to the "Minimum received" on screen when it was sized for exactly these inputs.
           return receiveSr
-            ? sellPtForSr(address, units, slippageBps)
-            : sellPtForUsdc(address, units, slippageBps);
+            ? sellPtForSr(address, units, slippageBps, shownMinimum?.minOut)
+            : sellPtForUsdc(address, units, slippageBps, shownMinimum?.minOut);
         case 'buyYt':
           if (ytFace <= 0n) throw new Error('No fillable size at that budget — try less.');
           if (paySr) return buyYtWithSr(address, ytFace);
@@ -394,12 +434,18 @@ const SrTradePanel = () => {
           });
         case 'sellYt':
           // Into SR it is one transaction: just the sale, no unwrap leg.
-          if (receiveSr) return sellYtForSr(address, units, slippageBps);
+          if (receiveSr) return sellYtForSr(address, units, slippageBps, shownMinimum?.minOut);
           // Two transactions — see `srstack.sellYtToUsdc`. Same shape as the buy.
-          return sellYtToUsdc(address, units, (step, of) => {
-            begin(step === 'sell' ? 0 : 1);
-            setYtStep(`${step === 'sell' ? 1 : 2} of ${of}`);
-          });
+          return sellYtToUsdc(
+            address,
+            units,
+            (step, of) => {
+              begin(step === 'sell' ? 0 : 1);
+              setYtStep(`${step === 'sell' ? 1 : 2} of ${of}`);
+            },
+            slippageBps,
+            shownMinimum?.minOut,
+          );
       }
     }, card);
     if (ok) {
@@ -696,6 +742,45 @@ const SrTradePanel = () => {
             <p className="mt-2 text-xs text-muted-foreground">
               ≈ {fmtTok(fromBaseUnits(srToUsdc(quote, rate)))} USDC at the current SR rate.
             </p>
+          )}
+
+          {!buying && !crossSell && amountValid && !quoting && quote !== null && quote > 0n && (
+            <div
+              data-testid="sell-minimum-received"
+              className="mt-2 border-t border-border/60 pt-2 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  Minimum received
+                  <InfoTooltip
+                    size={11}
+                    content={`The least this sale can pay. It is the expected amount less your ${Number(slippageBps) / 100}% slippage setting, and the transaction is held to it: if the price moves further before it executes, it reverts and nothing is sold.`}
+                  />
+                </span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {shownMinimum
+                    ? shownMinimum.unit === 'SR' && sellRoute === 'sellYtToUsdc'
+                      ? rateReady
+                        ? `≈ ${fmtTok(fromBaseUnits(srToUsdc(shownMinimum.minOut, rate)))} USDC`
+                        : '…'
+                      : `${fmtTok(fromBaseUnits(shownMinimum.minOut))} ${shownMinimum.unit}`
+                    : '…'}
+                </span>
+              </div>
+              {shownMinimum && sellRoute === 'sellYtToUsdc' && (
+                <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
+                  Held as {fmtTok(fromBaseUnits(shownMinimum.minOut))} SR on the sale, then unwrapped to
+                  USDC at the SR rate in a second signature.
+                </p>
+              )}
+              {shownMinimum && !shownMinimum.simulated && (
+                <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
+                  {address
+                    ? 'Estimated from the pool price; it is re-checked against the live pool when you sign.'
+                    : 'Estimated from the pool price. Connect a wallet for the exact figure.'}
+                </p>
+              )}
+            </div>
           )}
 
           {crossSell && amountValid && quoteHuman !== null && quoteHuman > 0 && (

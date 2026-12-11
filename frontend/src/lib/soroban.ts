@@ -12,6 +12,13 @@ import {
 } from '@stellar/stellar-sdk';
 import { DECIMALS, NETWORK, RPC_URLS, RPC_WRITE_URLS } from './config';
 import { signWithWallet } from './stellar';
+import {
+  autoRestoredEntryCount,
+  emitArchivedState,
+  restoreArchivedState,
+  simulateWithRestore,
+  type RestoreRpc,
+} from './restore';
 
 /**
  * Low-level Soroban helpers shared by the contract clients.
@@ -325,6 +332,14 @@ const failoverWrite = <T>(op: (s: rpc.Server) => Promise<T>): Promise<T> => {
   }, op);
 };
 
+/** The write pool, shaped for `restoreArchivedState`. Its account read is plain, not `freshAccount`. */
+const writeRestoreRpc: RestoreRpc = {
+  getAccount: (address) => failoverWrite((srv) => srv.getAccount(address)),
+  simulateTransaction: (tx) => failoverWrite((srv) => srv.simulateTransaction(tx)),
+  sendTransaction: (tx) => failoverWrite((srv) => srv.sendTransaction(tx)),
+  getTransaction: (hash) => failoverWrite((srv) => srv.getTransaction(hash)),
+};
+
 /**
  * The Soroban RPC client, with automatic failover across {@link RPC_URLS}.
  *
@@ -568,7 +583,10 @@ const freshAccount = async (address: string): Promise<Account> => {
   const prev = lastUsedSeq.get(address);
   let acc = await failoverWrite((srv) => srv.getAccount(address));
   if (prev == null) return acc;
-  for (let i = 0; i < 12 && BigInt(acc.sequenceNumber()) <= prev; i++) {
+  // `prev` is the sequence number the last transaction USED (`build()` bumps the account to it),
+  // and an account that applied it reports exactly that number. So wait while it is below,
+  // not "at or below": the old `<=` waited the full 6 s before every second step.
+  for (let i = 0; i < 12 && BigInt(acc.sequenceNumber()) < prev; i++) {
     await sleep(500);
     acc = await failoverWrite((srv) => srv.getAccount(address));
   }
@@ -595,30 +613,56 @@ export const writeContract = async (
 ): Promise<WriteResult> => {
   const selectedSeries = getActiveSeriesRevision();
   const contract = new Contract(contractId);
-  const [sourceAccount, fee] = await Promise.all([freshAccount(walletAddress), inclusionFee()]);
+  const fee = await inclusionFee();
 
-  const built = new TransactionBuilder(sourceAccount, {
-    fee,
-    networkPassphrase: NETWORK.passphrase,
-  })
-    .addOperation(contract.call(method, ...args))
-    // 180s, not 60. This is the window the SIGNED transaction stays valid, and the clock starts
-    // before the wallet prompt opens. A first-time user reading a Freighter dialog can easily burn
-    // 60s, after which the transaction expires and the submission fails for a reason that looks
-    // nothing like "you took too long".
-    .setTimeout(180)
-    .build();
-
-  // Remember the sequence this flow consumed, so the NEXT write waits for the ledger to reflect it
-  // rather than racing ahead on a stale read. See `freshAccount`.
-  lastUsedSeq.set(walletAddress, BigInt(sourceAccount.sequenceNumber()));
-
-  // Simulate to obtain the Soroban resource footprint + required auth, then bake
-  // them into the transaction.
-  const sim = await failoverWrite((srv) => srv.simulateTransaction(built));
+  // Build on a fresh account, then simulate to obtain the Soroban resource footprint + required
+  // auth. If an RPC asks for expired (archived) contract data to be restored first, restore it in
+  // its own wallet-signed transaction and build + simulate again. See `restore.ts`.
+  const { tx: built, sim } = await simulateWithRestore({
+    build: async () => {
+      const sourceAccount = await freshAccount(walletAddress);
+      const tx = new TransactionBuilder(sourceAccount, {
+        fee,
+        networkPassphrase: NETWORK.passphrase,
+      })
+        .addOperation(contract.call(method, ...args))
+        // 180s, not 60. This is the window the SIGNED transaction stays valid, and the clock starts
+        // before the wallet prompt opens. A first-time user reading a Freighter dialog can easily
+        // burn 60s, after which the transaction expires and the submission fails for a reason that
+        // looks nothing like "you took too long".
+        .setTimeout(180)
+        .build();
+      // Remember the sequence this flow consumed, so the NEXT write waits for the ledger to
+      // reflect it rather than racing ahead on a stale read. See `freshAccount`.
+      lastUsedSeq.set(walletAddress, BigInt(sourceAccount.sequenceNumber()));
+      return tx;
+    },
+    simulate: (tx) => failoverWrite((srv) => srv.simulateTransaction(tx)),
+    restore: async (preamble) => {
+      emitArchivedState({ kind: 'restore-start' });
+      try {
+        const hash = await restoreArchivedState({
+          server: writeRestoreRpc,
+          preamble,
+          address: walletAddress,
+          inclusionFee: fee,
+          networkPassphrase: NETWORK.passphrase,
+          sign: signWithWallet,
+        });
+        emitArchivedState({ kind: 'restore-done', hash });
+        return hash;
+      } catch (err) {
+        emitArchivedState({ kind: 'restore-failed', message: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+  });
   if (rpc.Api.isSimulationError(sim)) {
     throw new Error((formatSimulationError ?? parseContractError)(sim.error, method));
   }
+  // Protocol 23+: the transaction restores archived entries itself; the fee includes that.
+  const autoRestored = autoRestoredEntryCount(sim);
+  if (autoRestored > 0) emitArchivedState({ kind: 'auto', entries: autoRestored });
   const prepared = rpc.assembleTransaction(built, sim).build();
 
   const { signedTxXdr, error } = await signWithWallet(prepared.toXDR(), {
